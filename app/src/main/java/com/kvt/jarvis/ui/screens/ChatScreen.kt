@@ -27,13 +27,15 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.kvt.jarvis.JarvisUiState
 import com.kvt.jarvis.JarvisViewModel
+import com.kvt.jarvis.ai.AiProvider
 import com.kvt.jarvis.ui.theme.JarvisColors
 
 @Composable
 fun ChatScreen(
     state: JarvisUiState,
     vm: JarvisViewModel,
-    onJumpToAvatar: () -> Unit
+    onJumpToAvatar: () -> Unit,
+    onOpenAiSettings: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var input by remember { mutableStateOf("") }
@@ -55,7 +57,7 @@ fun ChatScreen(
             .fillMaxSize()
             .background(JarvisColors.Background)
     ) {
-        // Header bar preserving v0.2 Gemma 2 GGUF model loader
+        // Header bar supporting both Cloud Gemini API and Offline Local Gemma 2
         Surface(color = JarvisColors.Surface) {
             Row(
                 modifier = Modifier
@@ -65,17 +67,30 @@ fun ChatScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("Gemma 2 Tamil Chat", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (state.aiProvider == AiProvider.CLOUD_GEMINI) "JARVIS • Gemini Tamil Chat"
+                        else "JARVIS • Gemma 2 Local Chat",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val ready = if (state.aiProvider == AiProvider.CLOUD_GEMINI)
+                        state.geminiApiKeyConfigured else state.modelLoaded
                     Text(
                         state.modelLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (state.modelLoaded) JarvisColors.Emerald else JarvisColors.Amber
+                        color = if (ready) JarvisColors.Emerald else JarvisColors.Amber
                     )
                 }
-                TextButton(onClick = { modelPicker.launch(arrayOf("*/*")) }) {
-                    Icon(Icons.Default.AttachFile, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Model")
+                if (state.aiProvider == AiProvider.LOCAL_GEMMA) {
+                    TextButton(onClick = { modelPicker.launch(arrayOf("*/*")) }) {
+                        Icon(Icons.Default.AttachFile, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Model")
+                    }
+                } else {
+                    TextButton(onClick = onOpenAiSettings) {
+                        Text(if (state.geminiApiKeyConfigured) "Gemini" else "Add Key")
+                    }
                 }
                 IconButton(onClick = { vm.clearChatHistory() }) {
                     Icon(Icons.Default.DeleteOutline, contentDescription = "Clear history", tint = JarvisColors.TextSecondary)
@@ -83,21 +98,41 @@ fun ChatScreen(
             }
         }
 
-        if (!state.nativeLlamaAvailable) {
+        if (state.aiProvider == AiProvider.CLOUD_GEMINI && !state.geminiApiKeyConfigured) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = JarvisColors.SurfaceElevated),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(12.dp)
             ) {
-                Text(
-                    "Note: Native llama.cpp C++ engine is not bundled in this APK build. " +
-                        "Clone ggml-org/llama.cpp into app/src/main/cpp/llama.cpp and rebuild with NDK/CMake to enable on-device Gemma 2 Q4 inference. " +
-                        "Tamil voice, memory, avatar lip-sync & emotions are active.",
-                    color = JarvisColors.Amber,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(12.dp)
-                )
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Add your Google AI Studio Gemini API Key in System → AI Brain to chat in fast, natural Tamil with context-driven avatar emotions.",
+                        color = JarvisColors.Amber,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedButton(onClick = onOpenAiSettings) {
+                        Text("Open AI Brain Settings")
+                    }
+                }
+            }
+        } else if (state.aiProvider == AiProvider.LOCAL_GEMMA && !state.nativeLlamaAvailable) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = JarvisColors.SurfaceElevated),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp)
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Native llama.cpp engine is not compiled in this APK. Switch to Cloud Gemini API for instant Tamil AI chat, or rebuild with llama.cpp for offline Gemma 2.",
+                        color = JarvisColors.Amber,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedButton(onClick = onOpenAiSettings) {
+                        Text("Switch to Cloud Gemini API")
+                    }
+                }
             }
         }
 

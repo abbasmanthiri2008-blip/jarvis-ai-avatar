@@ -161,11 +161,15 @@ fun VideoCallScreen(
                         useFrontCamera = state.useFrontCamera,
                         enableAnalysis = true,
                         onUserContext = vm::onUserVisualContext,
+                        captureSnapshot = state.geminiVisionEnabled && state.aiProvider == com.kvt.jarvis.ai.AiProvider.CLOUD_GEMINI,
+                        onSnapshotJpeg = vm::onCameraSnapshot,
                         modifier = Modifier.fillMaxSize()
                     )
                     val detected = state.userVisualContext.faceDetected
+                    val visionBadge = if (state.geminiVisionEnabled && state.aiProvider == com.kvt.jarvis.ai.AiProvider.CLOUD_GEMINI)
+                        " • Vision" else ""
                     Text(
-                        if (detected) "Tracking" else "Searching",
+                        (if (detected) "Tracking" else "Searching") + visionBadge,
                         style = MaterialTheme.typography.labelSmall,
                         color = if (detected) JarvisColors.Emerald else JarvisColors.Amber,
                         modifier = Modifier

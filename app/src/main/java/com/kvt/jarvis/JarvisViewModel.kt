@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.kvt.jarvis.ai.AiProvider
+import com.kvt.jarvis.ai.GeminiApiEngine
 import com.kvt.jarvis.ai.LlamaEngine
 import com.kvt.jarvis.automation.AutomationManager
 import com.kvt.jarvis.avatar.AvatarExpression
@@ -39,6 +41,12 @@ import java.io.File
 
 data class JarvisUiState(
     val settings: AvatarSettings = AvatarSettings(),
+    val aiProvider: AiProvider = AiProvider.LOCAL_GEMMA,
+    val geminiApiKeyConfigured: Boolean = false,
+    val geminiModel: String = GeminiApiEngine.DEFAULT_MODEL,
+    val geminiVisionEnabled: Boolean = false,
+    val geminiTestStatus: String = "",
+    val geminiTesting: Boolean = false,
     val cloudTokenConfigured: Boolean = false,
     val cloudHealth: CloudHealthStatus? = null,
     val cloudChecking: Boolean = false,
@@ -79,25 +87,38 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
     val automation = AutomationManager(app)
     private val memory = MemoryStore(app)
     private val cloudClient = CloudAvatarClient()
-    private val aiEngine = LlamaEngine()
+    private val llamaEngine = LlamaEngine()
+    private val geminiEngine = GeminiApiEngine(
+        apiKeyProvider = { settingsStore.loadGeminiApiKey() },
+        modelProvider = { _state.value.geminiModel }
+    )
+
+    @Volatile private var latestCameraSnapshotJpeg: ByteArray? = null
+    @Volatile private var latestCameraSnapshotTimeMs: Long = 0L
 
     private val _state = MutableStateFlow(
-        JarvisUiState(
-            settings = settingsStore.loadSettings(),
-            cloudTokenConfigured = settingsStore.loadCloudToken().isNotBlank(),
-            hardwareReport = HardwareCompatibilityChecker.inspect(app),
-            messages = memory.getRecentMessages(),
-            memoryFacts = memory.getFacts(),
-            modelLabel = if (LlamaEngine.nativeLibLoaded) {
-                "Gemma 2 2B Q4 • Ready to load"
-            } else {
-                "Gemma 2 JNI • llama.cpp source required"
-            }
-        )
+        run {
+            val savedProvider = settingsStore.loadAiProvider()
+            val savedModel = settingsStore.loadGeminiModel()
+            val keySaved = settingsStore.loadGeminiApiKey().isNotBlank()
+            val label = buildModelLabel(savedProvider, keySaved, savedModel, false)
+            JarvisUiState(
+                settings = settingsStore.loadSettings(),
+                aiProvider = savedProvider,
+                geminiApiKeyConfigured = keySaved,
+                geminiModel = savedModel,
+                geminiVisionEnabled = settingsStore.loadGeminiVisionEnabled(),
+                cloudTokenConfigured = settingsStore.loadCloudToken().isNotBlank(),
+                hardwareReport = HardwareCompatibilityChecker.inspect(app),
+                messages = memory.getRecentMessages(),
+                memoryFacts = memory.getFacts(),
+                modelLabel = label
+            )
+        }
     )
     val state: StateFlow<JarvisUiState> = _state.asStateFlow()
 
-    val tts = TamilTts(
+    val tts: TamilTts = TamilTts(
         context = app,
         onStatus = { msg -> _state.update { it.copy(ttsStatus = msg) } },
         onVoicesLoaded = { voices ->
@@ -113,6 +134,10 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
         }
     )
 
+    private fun selectVoiceInternal(voiceName: String?, rate: Float, pitch: Float) {
+        tts.selectVoice(voiceName, rate, pitch)
+    }
+
     val stt = OnDeviceTamilStt(
         context = app,
         onResult = { recognized ->
@@ -126,10 +151,6 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         loadActivePortrait()
-    }
-
-    private fun selectVoiceInternal(voiceName: String?, rate: Float, pitch: Float) {
-        tts.selectVoice(voiceName, rate, pitch)
     }
 
     private fun loadActivePortrait() {
@@ -214,6 +235,99 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
             tts.selectVoice(updated.selectedVoiceName, updated.speechRate, updated.speechPitch)
             s.copy(settings = updated)
         }
+    }
+
+    fun setAiProvider(provider: AiProvider) {
+        settingsStore.saveAiProvider(provider)
+        _state.update { s ->
+            val label = buildModelLabel(provider, s.geminiApiKeyConfigured, s.geminiModel, s.modelLoaded)
+            s.copy(
+                aiProvider = provider,
+                modelLabel = label,
+                statusText = "Switched AI brain to ${provider.shortLabel}"
+            )
+        }
+    }
+
+    fun saveGeminiConfig(apiKeyInput: String, modelInput: String) {
+        val cleanModel = modelInput.trim().ifEmpty { GeminiApiEngine.DEFAULT_MODEL }
+        settingsStore.saveGeminiModel(cleanModel)
+        val trimmedKey = apiKeyInput.trim()
+        if (trimmedKey.isNotEmpty()) {
+            settingsStore.saveGeminiApiKey(trimmedKey)
+            settingsStore.saveAiProvider(AiProvider.CLOUD_GEMINI)
+        }
+        geminiEngine.resetConversation()
+        val keyPresent = settingsStore.loadGeminiApiKey().isNotBlank()
+        val provider = if (trimmedKey.isNotEmpty()) AiProvider.CLOUD_GEMINI else _state.value.aiProvider
+        _state.update { s ->
+            s.copy(
+                aiProvider = provider,
+                geminiApiKeyConfigured = keyPresent,
+                geminiModel = cleanModel,
+                modelLabel = buildModelLabel(provider, keyPresent, cleanModel, s.modelLoaded),
+                statusText = if (keyPresent) "Gemini configured ($cleanModel)" else "Gemini API key cleared/empty"
+            )
+        }
+    }
+
+    fun setGeminiVisionEnabled(enabled: Boolean) {
+        settingsStore.saveGeminiVisionEnabled(enabled)
+        if (!enabled) {
+            latestCameraSnapshotJpeg = null
+        }
+        _state.update { it.copy(geminiVisionEnabled = enabled) }
+    }
+
+    fun clearGeminiApiKey() {
+        settingsStore.saveGeminiApiKey("")
+        geminiEngine.resetConversation()
+        _state.update { s ->
+            s.copy(
+                geminiApiKeyConfigured = false,
+                geminiTestStatus = "API key removed from Android Keystore.",
+                modelLabel = buildModelLabel(s.aiProvider, false, s.geminiModel, s.modelLoaded)
+            )
+        }
+    }
+
+    fun testGeminiConnection(draftKey: String, draftModel: String) {
+        val keyToTest = draftKey.trim().ifEmpty { settingsStore.loadGeminiApiKey() }
+        val modelToTest = draftModel.trim().ifEmpty { _state.value.geminiModel }
+        viewModelScope.launch {
+            _state.update { it.copy(geminiTesting = true, geminiTestStatus = "Testing $modelToTest…") }
+            val result = geminiEngine.testConnection(keyToTest, modelToTest)
+            result.onSuccess { msg ->
+                // Save verified key & model automatically
+                if (draftKey.trim().isNotEmpty()) settingsStore.saveGeminiApiKey(draftKey.trim())
+                settingsStore.saveGeminiModel(modelToTest)
+                settingsStore.saveAiProvider(AiProvider.CLOUD_GEMINI)
+                geminiEngine.resetConversation()
+                _state.update { s ->
+                    s.copy(
+                        geminiTesting = false,
+                        geminiTestStatus = msg,
+                        aiProvider = AiProvider.CLOUD_GEMINI,
+                        geminiApiKeyConfigured = true,
+                        geminiModel = modelToTest,
+                        modelLabel = buildModelLabel(AiProvider.CLOUD_GEMINI, true, modelToTest, s.modelLoaded),
+                        statusText = "Gemini connected ($modelToTest)"
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        geminiTesting = false,
+                        geminiTestStatus = "Error: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun onCameraSnapshot(jpegBytes: ByteArray) {
+        latestCameraSnapshotJpeg = jpegBytes
+        latestCameraSnapshotTimeMs = System.nanoTime() / 1_000_000L
     }
 
     fun saveCloudToken(token: String) {
@@ -311,10 +425,12 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 _state.update { it.copy(statusText = "Loading Gemma 2 2B Q4…") }
                 val cfg = _state.value
-                val res = aiEngine.load(modelFile.absolutePath, cfg.llmContextSize, cfg.llmThreads)
+                val res = llamaEngine.load(modelFile.absolutePath, cfg.llmContextSize, cfg.llmThreads)
                 res.onSuccess {
+                    settingsStore.saveAiProvider(AiProvider.LOCAL_GEMMA)
                     _state.update {
                         it.copy(
+                            aiProvider = AiProvider.LOCAL_GEMMA,
                             modelLoaded = true,
                             modelLabel = "Gemma 2 2B Q4 • Loaded (${cfg.llmContextSize} ctx)",
                             statusText = "Local AI ready • Offline"
@@ -352,8 +468,18 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
         syncEngine.setExpression(AvatarExpression.THINKING, holdMs = 5000L)
         _state.update { it.copy(activeExpression = AvatarExpression.THINKING) }
 
-        if (!aiEngine.isModelLoaded) {
-            val hint = "Gemma 2 GGUF மாடல் இன்னும் ஏற்றப்படவில்லை. Chat/System பக்கத்தில் `gemma-2-2b-it-Q4_K_M.gguf` கோப்பைத் தேர்ந்தெடுங்கள். இப்போதைக்கு அவதார் உதட்டு அசைவு மற்றும் முகபாவனைகளை Avatar Studio-வில் சோதிக்கலாம்!"
+        val snap = _state.value
+        val activeEngineReady = when (snap.aiProvider) {
+            AiProvider.CLOUD_GEMINI -> geminiEngine.isModelLoaded
+            AiProvider.LOCAL_GEMMA -> llamaEngine.isModelLoaded
+        }
+
+        if (!activeEngineReady) {
+            val hint = if (snap.aiProvider == AiProvider.CLOUD_GEMINI) {
+                "Gemini API Key இன்னும் சேர்க்கப்படவில்லை. System → AI Brain பகுதியில் உங்கள் Google AI Studio API Key-ஐ சேர்த்து 'Save & Test' அழுத்துங்கள்!"
+            } else {
+                "Gemma 2 GGUF மாடல் இன்னும் ஏற்றப்படவில்லை. System → AI Brain-ல் Cloud Gemini API Key சேர்க்கலாம், அல்லது Chat-ல் gemma-2-2b-it-Q4_K_M.gguf கோப்பைத் தேர்ந்தெடுக்கலாம்!"
+            }
             val emo = AvatarExpression.THINKING
             memory.addMessage("JARVIS", hint, emo)
             _state.update {
@@ -361,7 +487,8 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                     messages = memory.getRecentMessages(),
                     aiBusy = false,
                     activeExpression = emo,
-                    statusText = "Gemma 2 model not loaded (local avatar preview active)"
+                    statusText = if (snap.aiProvider == AiProvider.CLOUD_GEMINI)
+                        "Gemini API key required" else "Gemma 2 model not loaded"
                 )
             }
             if (speakReply) speakWithAvatar(hint, emo)
@@ -384,7 +511,28 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } else null
 
-            val replyRes = aiEngine.reply(prompt, historyPairs, facts, userMood)
+            val replyRes = when (_state.value.aiProvider) {
+                AiProvider.CLOUD_GEMINI -> {
+                    val nowMs = System.nanoTime() / 1_000_000L
+                    val freshImg = if (_state.value.geminiVisionEnabled &&
+                        _state.value.settings.enableUserCameraContext &&
+                        latestCameraSnapshotJpeg != null &&
+                        (nowMs - latestCameraSnapshotTimeMs) < 3500L
+                    ) latestCameraSnapshotJpeg else null
+
+                    geminiEngine.replyWithImage(
+                        prompt = prompt,
+                        conversation = historyPairs,
+                        memoryFacts = facts,
+                        userMoodHint = userMood,
+                        imageJpegBytes = freshImg
+                    )
+                }
+                AiProvider.LOCAL_GEMMA -> {
+                    llamaEngine.reply(prompt, historyPairs, facts, userMood)
+                }
+            }
+
             replyRes.onSuccess { reply ->
                 memory.addMessage("JARVIS", reply.displayText, reply.emotion)
                 _state.update {
@@ -392,7 +540,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                         messages = memory.getRecentMessages(),
                         aiBusy = false,
                         activeExpression = reply.emotion,
-                        statusText = "பதில் தயார் • Emotion: ${reply.emotion.displayName}"
+                        statusText = "${it.aiProvider.shortLabel} • Emotion: ${reply.emotion.displayName}"
                     )
                 }
                 if (speakReply) speakWithAvatar(reply.displayText, reply.emotion)
@@ -490,6 +638,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearChatHistory() {
         memory.clearMessages()
+        geminiEngine.resetConversation()
         _state.update { it.copy(messages = emptyList(), statusText = "Chat history cleared") }
     }
 
@@ -516,6 +665,24 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
         stt.destroy()
         tts.close()
         faceTracker.close()
-        aiEngine.unload()
+        llamaEngine.unload()
+        geminiEngine.unload()
+    }
+
+    companion object {
+        private fun buildModelLabel(
+            provider: AiProvider,
+            geminiKeyReady: Boolean,
+            geminiModel: String,
+            gemmaLoaded: Boolean
+        ): String = when (provider) {
+            AiProvider.CLOUD_GEMINI ->
+                if (geminiKeyReady) "Gemini • $geminiModel (Ready)"
+                else "Gemini • API Key needed"
+            AiProvider.LOCAL_GEMMA ->
+                if (gemmaLoaded) "Gemma 2 2B Q4 • Loaded"
+                else if (LlamaEngine.nativeLibLoaded) "Gemma 2 2B Q4 • Ready to load"
+                else "Gemma 2 JNI • llama.cpp source required"
+        }
     }
 }

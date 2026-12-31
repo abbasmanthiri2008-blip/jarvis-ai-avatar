@@ -79,7 +79,8 @@ private fun JarvisAppRoot(vm: JarvisViewModel) {
                 JarvisTab.CHAT -> ChatScreen(
                     state = state,
                     vm = vm,
-                    onJumpToAvatar = { activeTab = JarvisTab.CALL }
+                    onJumpToAvatar = { activeTab = JarvisTab.CALL },
+                    onOpenAiSettings = { activeTab = JarvisTab.SYSTEM }
                 )
                 JarvisTab.STUDIO -> AvatarStudioScreen(state = state, vm = vm)
                 JarvisTab.SYSTEM -> SystemScreen(state = state, vm = vm)

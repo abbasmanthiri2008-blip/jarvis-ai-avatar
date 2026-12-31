@@ -1,6 +1,8 @@
 package com.kvt.jarvis.call
 
+import android.graphics.Bitmap
 import android.graphics.Matrix
+import java.io.ByteArrayOutputStream
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
@@ -22,7 +24,8 @@ import java.util.concurrent.Executors
  * Live CameraX front/rear preview + throttled MediaPipe user face tracking (~6–8 fps)
  * so JARVIS can see the user's position & expression when explicitly enabled by permission.
  *
- * Throttled deliberately to stay cool & light on 8 GB RAM phones alongside OpenGL + Gemma 2.
+ * Also optionally emits a lightweight <=512px JPEG snapshot (~25-40 KB) when the user
+ * explicitly enables Gemini Vision Snapshot mode.
  */
 @Composable
 fun UserCameraPiPPreview(
@@ -30,7 +33,9 @@ fun UserCameraPiPPreview(
     useFrontCamera: Boolean,
     enableAnalysis: Boolean,
     onUserContext: (UserVisualContext) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    captureSnapshot: Boolean = false,
+    onSnapshotJpeg: (ByteArray) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -46,7 +51,7 @@ fun UserCameraPiPPreview(
         onDispose { executor.shutdown() }
     }
 
-    DisposableEffect(useFrontCamera, enableAnalysis, lifecycleOwner) {
+    DisposableEffect(useFrontCamera, enableAnalysis, captureSnapshot, lifecycleOwner) {
         val future = ProcessCameraProvider.getInstance(context)
         var providerRef: ProcessCameraProvider? = null
         future.addListener({
@@ -63,6 +68,7 @@ fun UserCameraPiPPreview(
 
             if (enableAnalysis) {
                 var lastAnalyzedMs = 0L
+                var lastSnapshotMs = 0L
                 val analysis = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
@@ -82,13 +88,33 @@ fun UserCameraPiPPreview(
                             if (rotation != 0) postRotate(rotation.toFloat())
                             if (useFrontCamera) postScale(-1f, 1f)
                         }
-                        val upright = android.graphics.Bitmap.createBitmap(
+                        val upright = Bitmap.createBitmap(
                             rawBmp, 0, 0, rawBmp.width, rawBmp.height, matrix, true
                         )
                         val ctx = tracker.detectLiveUser(upright, nowMs)
+                        onUserContext(ctx)
+
+                        // Lightweight JPEG snapshot only when explicitly enabled (max ~1 per second)
+                        if (captureSnapshot && nowMs - lastSnapshotMs >= 1000L) {
+                            lastSnapshotMs = nowMs
+                            val maxEdge = maxOf(upright.width, upright.height).coerceAtLeast(1)
+                            val scale = minOf(1f, 480f / maxEdge.toFloat())
+                            val scaled = if (scale < 0.99f) {
+                                Bitmap.createScaledBitmap(
+                                    upright,
+                                    (upright.width * scale).toInt().coerceAtLeast(1),
+                                    (upright.height * scale).toInt().coerceAtLeast(1),
+                                    true
+                                )
+                            } else upright
+                            val out = ByteArrayOutputStream()
+                            scaled.compress(Bitmap.CompressFormat.JPEG, 72, out)
+                            if (scaled !== upright) scaled.recycle()
+                            onSnapshotJpeg(out.toByteArray())
+                        }
+
                         if (upright !== rawBmp) upright.recycle()
                         rawBmp.recycle()
-                        onUserContext(ctx)
                     } catch (_: Throwable) {
                         // Never crash live call preview on single frame hiccup
                     } finally {

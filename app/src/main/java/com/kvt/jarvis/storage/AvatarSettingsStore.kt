@@ -8,6 +8,8 @@ import android.net.Uri
 import androidx.exifinterface.media.ExifInterface
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.kvt.jarvis.ai.AiProvider
+import com.kvt.jarvis.ai.GeminiApiEngine
 import com.kvt.jarvis.avatar.AnimationQuality
 import com.kvt.jarvis.avatar.AvatarRenderMode
 import com.kvt.jarvis.avatar.AvatarSettings
@@ -15,7 +17,7 @@ import java.io.File
 
 /**
  * Persists Avatar Studio settings, custom portrait file (EXIF-normalized),
- * and securely stores the optional Mode B cloud GPU API token in Android Keystore.
+ * and securely stores optional Mode B cloud GPU tokens & Gemini API keys in Android Keystore.
  */
 class AvatarSettingsStore(context: Context) {
 
@@ -84,6 +86,38 @@ class AvatarSettingsStore(context: Context) {
 
     fun saveCloudToken(token: String) {
         securePrefs?.edit()?.putString("cloud_bearer_token", token.trim())?.apply()
+    }
+
+    fun loadAiProvider(): AiProvider {
+        val default = if (loadGeminiApiKey().isNotBlank()) AiProvider.CLOUD_GEMINI else AiProvider.LOCAL_GEMMA
+        val saved = prefs.getString("ai_provider", default.name)
+        return runCatching { AiProvider.valueOf(saved ?: default.name) }.getOrDefault(default)
+    }
+
+    fun saveAiProvider(provider: AiProvider) {
+        prefs.edit().putString("ai_provider", provider.name).apply()
+    }
+
+    fun loadGeminiModel(): String =
+        prefs.getString("gemini_model", GeminiApiEngine.DEFAULT_MODEL)
+            ?.takeIf { it.isNotBlank() } ?: GeminiApiEngine.DEFAULT_MODEL
+
+    fun saveGeminiModel(model: String) {
+        prefs.edit().putString("gemini_model", model.trim().ifEmpty { GeminiApiEngine.DEFAULT_MODEL }).apply()
+    }
+
+    fun loadGeminiVisionEnabled(): Boolean =
+        prefs.getBoolean("gemini_vision_enabled", false)
+
+    fun saveGeminiVisionEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("gemini_vision_enabled", enabled).apply()
+    }
+
+    fun loadGeminiApiKey(): String =
+        securePrefs?.getString("gemini_api_key", "").orEmpty()
+
+    fun saveGeminiApiKey(apiKey: String) {
+        securePrefs?.edit()?.putString("gemini_api_key", apiKey.trim())?.apply()
     }
 
     fun customPortraitFile(): File {
