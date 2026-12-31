@@ -19,8 +19,8 @@ android {
         applicationId = "com.kvt.jarvis"
         minSdk = 29
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.8.0-mic-crash-fix"
+        versionCode = 9
+        versionName = "0.9.0-local-model-fix"
 
         buildConfigField("boolean", "HAS_NATIVE_LLAMA", hasLlamaCppSource.toString())
 

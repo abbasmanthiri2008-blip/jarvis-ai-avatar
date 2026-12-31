@@ -27,6 +27,29 @@ static jbyteArray to_jbyte_array(JNIEnv * env, const std::string & s) {
     return arr;
 }
 
+// Fill extended batch with consecutive explicit positions; request logits only for the final token when needed.
+static bool fill_batch_tokens(
+        llama_batch_ext * batch,
+        const llama_token * tokens,
+        int32_t n_tokens,
+        llama_pos pos_0,
+        bool output_last) {
+    if (!batch || !tokens || n_tokens <= 0) return false;
+    llama_batch_ext_clear(batch);
+    int32_t last_idx = -1;
+    for (int32_t i = 0; i < n_tokens; ++i) {
+        const int32_t idx = llama_batch_ext_add_token(batch, 0, tokens[i]);
+        if (idx < 0) return false;
+        const llama_pos pos = pos_0 + i;
+        if (!llama_batch_ext_set_pos(batch, idx, &pos)) return false;
+        last_idx = idx;
+    }
+    if (output_last && last_idx >= 0) {
+        if (!llama_batch_ext_set_output_logits(batch, last_idx, true)) return false;
+    }
+    return true;
+}
+
 extern "C"
 JNIEXPORT jboolean JNICALL
 Java_com_kvt_jarvis_ai_LlamaEngine_nativeLoad(
@@ -85,7 +108,9 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeGenerateBytes(
     std::string prompt(static_cast<size_t>(p_len), '\0');
     env->GetByteArrayRegion(j_prompt_utf8, 0, p_len, reinterpret_cast<jbyte *>(prompt.data()));
 
-    llama_memory_clear(llama_get_memory(g_ctx), true);
+    if (auto * mem = llama_get_memory(g_ctx)) {
+        llama_memory_clear(mem, true);
+    }
 
     int32_t token_count = llama_tokenize(
         g_vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
@@ -94,24 +119,55 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeGenerateBytes(
         return to_jbyte_array(env, "ERROR: unexpected tokenizer result.");
     }
     token_count = -token_count;
-    if (token_count <= 0 || token_count >= static_cast<int32_t>(llama_n_ctx(g_ctx)) - 8) {
-        return to_jbyte_array(env, "ERROR: prompt too long for the configured context.");
+
+    const int32_t n_ctx = static_cast<int32_t>(llama_n_ctx(g_ctx));
+    const int32_t n_batch = static_cast<int32_t>(llama_n_batch(g_ctx));
+    if (token_count <= 0 || token_count >= n_ctx - 16) {
+        return to_jbyte_array(
+            env,
+            "ERROR: prompt too long (" + std::to_string(token_count) +
+            " tokens, max " + std::to_string(n_ctx - 16) + "). Clear chat or increase context.");
     }
 
     std::vector<llama_token> tokens(static_cast<size_t>(token_count));
-    const int32_t actual = llama_tokenize(
+    int32_t actual = llama_tokenize(
         g_vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
         tokens.data(), token_count, false, true);
-    if (actual <= 0) return to_jbyte_array(env, "ERROR: tokenization failed.");
+    if (actual <= 0) {
+        return to_jbyte_array(env, "ERROR: tokenization failed.");
+    }
+    if (actual > token_count) actual = token_count;
 
-    // Chunk prompt decode to stay safely within n_batch (512)
-    constexpr int32_t kChunk = 256;
-    for (int32_t offset = 0; offset < actual; offset += kChunk) {
-        const int32_t n = std::min(kChunk, actual - offset);
-        llama_batch chunk_batch = llama_batch_get_one(tokens.data() + offset, n);
-        if (llama_decode(g_ctx, chunk_batch) != 0) {
-            return to_jbyte_array(env, "ERROR: prompt evaluation failed.");
+    llama_batch_ext * batch = llama_batch_ext_init(g_ctx);
+    if (!batch) {
+        return to_jbyte_array(env, "ERROR: could not allocate llama batch.");
+    }
+
+    // Evaluate prompt in safe chunks (<= 256 and <= n_batch) with explicit positions
+    const int32_t chunk_size = std::max<int32_t>(1, std::min<int32_t>(256, n_batch));
+    llama_pos n_pos = 0;
+    for (int32_t offset = 0; offset < actual; offset += chunk_size) {
+        const int32_t n = std::min(chunk_size, actual - offset);
+        const bool is_last_chunk = (offset + n == actual);
+        if (!fill_batch_tokens(batch, tokens.data() + offset, n, n_pos, is_last_chunk)) {
+            llama_batch_ext_free(batch);
+            return to_jbyte_array(
+                env,
+                "ERROR: failed building prompt batch (offset=" + std::to_string(offset) +
+                ", n=" + std::to_string(n) + ", total=" + std::to_string(actual) + ").");
         }
+        const int32_t rc = llama_process(g_ctx, LLAMA_PROCESS_TYPE_DECODE, batch);
+        if (rc != 0) {
+            llama_batch_ext_free(batch);
+            return to_jbyte_array(
+                env,
+                "ERROR: prompt evaluation failed (rc=" + std::to_string(rc) +
+                ", tokens=" + std::to_string(actual) +
+                ", pos=" + std::to_string(n_pos) +
+                ", n_ctx=" + std::to_string(n_ctx) +
+                ", n_batch=" + std::to_string(n_batch) + ").");
+        }
+        n_pos += n;
     }
 
     llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
@@ -124,6 +180,7 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeGenerateBytes(
     std::string output;
     const int limit = std::clamp(max_tokens, 16, 384);
     for (int i = 0; i < limit; ++i) {
+        if (n_pos >= n_ctx - 2) break;
         const llama_token token = llama_sampler_sample(sampler, g_ctx, -1);
         if (llama_vocab_is_eog(g_vocab, token)) break;
 
@@ -140,11 +197,13 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeGenerateBytes(
         }
 
         llama_token next = token;
-        llama_batch batch = llama_batch_get_one(&next, 1);
-        if (llama_decode(g_ctx, batch) != 0) break;
+        if (!fill_batch_tokens(batch, &next, 1, n_pos, true)) break;
+        if (llama_process(g_ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) break;
+        n_pos += 1;
     }
 
     llama_sampler_free(sampler);
+    llama_batch_ext_free(batch);
     return to_jbyte_array(env, output);
 }
 

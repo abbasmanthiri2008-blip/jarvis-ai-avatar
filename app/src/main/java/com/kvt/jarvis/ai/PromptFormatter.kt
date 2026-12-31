@@ -24,26 +24,24 @@ object PromptFormatter {
         webContext: String = ""
     ): String = buildString {
         append(
-            "நீ அயர்ன் மேன் (Iron Man) படத்தில் வரும் J.A.R.V.I.S. போல வேகமான, அமைதியான, புத்திசாலியான தமிழ் தனிப்பட்ட AI உதவியாளர். " +
-                "பயனரை இயல்பாக 'சார்' என அழை. அதிக நேரம் யோசிக்காமல் நேரடியாக 1–2 கூர்மையான, தெளிவான தமிழ் வாக்கியங்களில் உடனடியாகப் பதில் சொல் " +
-                "(code அல்லது நீண்ட விளக்கம் கேட்டால் மட்டும் விரிவாகச் சொல்). " +
-                "தேவையான இடங்களில் ஆங்கில technical terms பயன்படுத்தலாம். செய்யாத செயல்களைச் செய்ததாகச் சொல்லாதே. " +
-                "ஒவ்வொரு பதிலின் தொடக்கத்திலும் சூழலுக்கு ஏற்ப ஒரே ஒரு tag மட்டும் சேர்: " +
-                "[EMOTION:NEUTRAL], [EMOTION:HAPPY], [EMOTION:LAUGHING], [EMOTION:SAD], " +
-                "[EMOTION:ANGRY], [EMOTION:SURPRISED], அல்லது [EMOTION:THINKING]."
+            "You are J.A.R.V.I.S. (Iron Man style): fast, calm, smart Tamil personal AI. " +
+                "Address the user as 'சார்'. Reply directly in 1-2 crisp, clear Tamil sentences " +
+                "(English technical terms allowed; explain longer only if asked). Never claim undone actions. " +
+                "Start every reply with one tag: [EMOTION:NEUTRAL], [EMOTION:HAPPY], [EMOTION:LAUGHING], " +
+                "[EMOTION:SAD], [EMOTION:ANGRY], [EMOTION:SURPRISED], or [EMOTION:THINKING]."
         )
         if (skillInstructions.isNotBlank()) {
-            append(skillInstructions)
+            append(skillInstructions.take(600))
         }
         if (memoryFacts.isNotEmpty()) {
-            append("\nநினைவக குறிப்புகள்:\n")
-            memoryFacts.takeLast(5).forEach { append("- ").append(it).append("\n") }
+            append("\nMemory:\n")
+            memoryFacts.takeLast(4).forEach { append("- ").append(it.take(120)).append("\n") }
         }
         if (!userMoodHint.isNullOrBlank()) {
-            append("\nபயனர் தற்போதைய முகபாவனை: ").append(userMoodHint)
+            append("\nUser mood: ").append(userMoodHint)
         }
         if (webContext.isNotBlank()) {
-            append(webContext)
+            append(webContext.take(700))
         }
     }
 
