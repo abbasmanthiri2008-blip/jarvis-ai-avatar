@@ -1,0 +1,201 @@
+package com.kvt.jarvis.ai
+
+enum class PromptTemplate {
+    GEMMA,      // <start_of_turn>user ... <end_of_turn>
+    CHATML,     // <|im_start|>system ... <|im_end|> (Qwen 2.5, SmolLM2)
+    LLAMA3,     // <|begin_of_text|><|start_header_id|>...<|eot_id|>
+    PHI3,       // <|system|>...<|end|><|user|>...<|end|><|assistant|>
+    TINYLLAMA   // <|system|>\n...</s>\n<|user|>\n...</s>\n<|assistant|>\n
+}
+
+data class LocalModelSpec(
+    val id: String,
+    val name: String,
+    val family: String,
+    val fileName: String,
+    val downloadUrl: String,
+    val sizeBytes: Long,
+    val minRamGb: Double,
+    val tamilRating: String,
+    val badge: String,
+    val description: String,
+    val licenseNote: String,
+    val template: PromptTemplate
+) {
+    val sizeLabel: String
+        get() {
+            val mb = sizeBytes / (1024.0 * 1024.0)
+            return if (mb >= 1024.0) "${"%.2f".format(mb / 1024.0)} GB"
+            else "${mb.toInt()} MB"
+        }
+}
+
+/**
+ * Curated catalog of FREE, ungated (no login required), verified HTTP-200 GGUF models
+ * optimized for on-device Android execution via llama.cpp (Q4_K_M quantization).
+ *
+ * Just like PocketPal AI / Google AI Edge Gallery, models are downloaded on demand
+ * into app-private storage (`filesDir/models/`) so the APK itself stays compact.
+ */
+object ModelCatalog {
+
+    val ALL_FREE_MODELS: List<LocalModelSpec> = listOf(
+        LocalModelSpec(
+            id = "gemma-3-1b-it",
+            name = "Gemma 3 1B IT",
+            family = "Google Gemma",
+            fileName = "gemma-3-1b-it-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/unsloth/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q4_K_M.gguf",
+            sizeBytes = 806_058_272L,
+            minRamGb = 4.0,
+            tamilRating = "Good",
+            badge = "RECOMMENDED • FAST GEMMA",
+            description = "Fastest official Google Gemma model. Great balance of speed, low RAM, and multilingual chat on 6–8 GB phones.",
+            licenseNote = "Gemma Terms of Use apply (Google).",
+            template = PromptTemplate.GEMMA
+        ),
+        LocalModelSpec(
+            id = "gemma-2-2b-it",
+            name = "Gemma 2 2B IT",
+            family = "Google Gemma",
+            fileName = "gemma-2-2b-it-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/gemma-2-2b-it-GGUF/resolve/main/gemma-2-2b-it-Q4_K_M.gguf",
+            sizeBytes = 1_708_582_752L,
+            minRamGb = 6.0,
+            tamilRating = "Good",
+            badge = "CLASSIC JARVIS GEMMA",
+            description = "The original JARVIS Core v0.2 model. Strong instruction following and natural responses on 8 GB phones.",
+            licenseNote = "Gemma Terms of Use apply (Google).",
+            template = PromptTemplate.GEMMA
+        ),
+        LocalModelSpec(
+            id = "qwen-2.5-1.5b-instruct",
+            name = "Qwen 2.5 1.5B Instruct",
+            family = "Qwen (Alibaba)",
+            fileName = "Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-1.5B-Instruct-Q4_K_M.gguf",
+            sizeBytes = 986_048_768L,
+            minRamGb = 4.0,
+            tamilRating = "Very Good",
+            badge = "BEST LIGHT TAMIL",
+            description = "Compact multilingual powerhouse — faster than 2B/3B models with strong Tamil, English, and tool/JSON reasoning.",
+            licenseNote = "Apache 2.0 License.",
+            template = PromptTemplate.CHATML
+        ),
+        LocalModelSpec(
+            id = "qwen-2.5-3b-instruct",
+            name = "Qwen 2.5 3B Instruct",
+            family = "Qwen (Alibaba)",
+            fileName = "Qwen2.5-3B-Instruct-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/Qwen2.5-3B-Instruct-GGUF/resolve/main/Qwen2.5-3B-Instruct-Q4_K_M.gguf",
+            sizeBytes = 1_929_903_264L,
+            minRamGb = 6.5,
+            tamilRating = "Best Offline",
+            badge = "BEST OFFLINE TAMIL",
+            description = "Top offline Tamil fluency and instruction quality among compact models. Smooth on 8–12 GB RAM phones.",
+            licenseNote = "Qwen Research / Apache-style terms.",
+            template = PromptTemplate.CHATML
+        ),
+        LocalModelSpec(
+            id = "llama-3.2-1b-instruct",
+            name = "Llama 3.2 1B Instruct",
+            family = "Meta Llama",
+            fileName = "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+            sizeBytes = 807_694_464L,
+            minRamGb = 4.0,
+            tamilRating = "Basic",
+            badge = "ULTRA FAST",
+            description = "Meta's tiny mobile-first Llama model. Blazing token speed for English & quick assistant commands.",
+            licenseNote = "Llama 3.2 Community License.",
+            template = PromptTemplate.LLAMA3
+        ),
+        LocalModelSpec(
+            id = "llama-3.2-3b-instruct",
+            name = "Llama 3.2 3B Instruct",
+            family = "Meta Llama",
+            fileName = "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+            sizeBytes = 2_019_377_696L,
+            minRamGb = 7.0,
+            tamilRating = "Good",
+            badge = "STRONG AGENT",
+            description = "High-quality Meta Llama 3.2 3B model for planning, summarization, and daily personal assistant tasks.",
+            licenseNote = "Llama 3.2 Community License.",
+            template = PromptTemplate.LLAMA3
+        ),
+        LocalModelSpec(
+            id = "smollm2-1.7b-instruct",
+            name = "SmolLM2 1.7B Instruct",
+            family = "HuggingFace SmolLM",
+            fileName = "SmolLM2-1.7B-Instruct-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/SmolLM2-1.7B-Instruct-GGUF/resolve/main/SmolLM2-1.7B-Instruct-Q4_K_M.gguf",
+            sizeBytes = 1_055_609_824L,
+            minRamGb = 4.0,
+            tamilRating = "Basic",
+            badge = "LIGHTWEIGHT",
+            description = "Open Apache 2.0 on-device model designed specifically for phones with quick response latency.",
+            licenseNote = "Apache 2.0 License.",
+            template = PromptTemplate.CHATML
+        ),
+        LocalModelSpec(
+            id = "gemma-3-4b-it",
+            name = "Gemma 3 4B IT",
+            family = "Google Gemma",
+            fileName = "gemma-3-4b-it-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/unsloth/gemma-3-4b-it-GGUF/resolve/main/gemma-3-4b-it-Q4_K_M.gguf",
+            sizeBytes = 2_489_894_016L,
+            minRamGb = 8.0,
+            tamilRating = "Very Good",
+            badge = "MAX QUALITY GEMMA",
+            description = "Largest Gemma option here. Close background apps first on 8 GB phones; shines on 12 GB+ devices.",
+            licenseNote = "Gemma Terms of Use apply (Google).",
+            template = PromptTemplate.GEMMA
+        ),
+        LocalModelSpec(
+            id = "phi-3.5-mini-instruct",
+            name = "Phi 3.5 Mini Instruct",
+            family = "Microsoft Phi",
+            fileName = "Phi-3.5-mini-instruct-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/Phi-3.5-mini-instruct-GGUF/resolve/main/Phi-3.5-mini-instruct-Q4_K_M.gguf",
+            sizeBytes = 2_393_232_672L,
+            minRamGb = 8.0,
+            tamilRating = "Good",
+            badge = "REASONING & MATH",
+            description = "Microsoft's 3.8B compact model tuned for logic, coding, math, and structured answers.",
+            licenseNote = "MIT License.",
+            template = PromptTemplate.PHI3
+        ),
+        LocalModelSpec(
+            id = "tinyllama-1.1b-chat",
+            name = "TinyLlama 1.1B Chat",
+            family = "TinyLlama",
+            fileName = "tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF/resolve/main/tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf",
+            sizeBytes = 668_788_096L,
+            minRamGb = 3.0,
+            tamilRating = "Minimal",
+            badge = "SMALLEST DOWNLOAD",
+            description = "Ultra-small 638 MB offline fallback that runs on almost any Android phone (best for English).",
+            licenseNote = "Apache 2.0 License.",
+            template = PromptTemplate.TINYLLAMA
+        )
+    )
+
+    fun findById(id: String): LocalModelSpec? = ALL_FREE_MODELS.firstOrNull { it.id == id }
+
+    fun findByFileName(fileName: String): LocalModelSpec? =
+        ALL_FREE_MODELS.firstOrNull { it.fileName.equals(fileName, ignoreCase = true) }
+
+    fun inferTemplate(fileName: String): PromptTemplate {
+        val lower = fileName.lowercase()
+        return when {
+            "gemma" in lower -> PromptTemplate.GEMMA
+            "qwen" in lower || "smollm" in lower -> PromptTemplate.CHATML
+            "llama-3" in lower || "llama3" in lower -> PromptTemplate.LLAMA3
+            "phi" in lower -> PromptTemplate.PHI3
+            "tinyllama" in lower -> PromptTemplate.TINYLLAMA
+            else -> PromptTemplate.CHATML
+        }
+    }
+}

@@ -8,6 +8,10 @@ import androidx.lifecycle.viewModelScope
 import com.kvt.jarvis.ai.AiProvider
 import com.kvt.jarvis.ai.GeminiApiEngine
 import com.kvt.jarvis.ai.LlamaEngine
+import com.kvt.jarvis.ai.LocalModelSpec
+import com.kvt.jarvis.ai.ModelCatalog
+import com.kvt.jarvis.ai.ModelDownloadManager
+import com.kvt.jarvis.ai.ModelDownloadProgress
 import com.kvt.jarvis.automation.AutomationManager
 import com.kvt.jarvis.avatar.AvatarExpression
 import com.kvt.jarvis.avatar.AvatarRenderMode
@@ -47,6 +51,9 @@ data class JarvisUiState(
     val geminiVisionEnabled: Boolean = false,
     val geminiTestStatus: String = "",
     val geminiTesting: Boolean = false,
+    val downloadedModelIds: Set<String> = emptySet(),
+    val activeLocalModelId: String? = null,
+    val activeDownload: ModelDownloadProgress? = null,
     val cloudTokenConfigured: Boolean = false,
     val cloudHealth: CloudHealthStatus? = null,
     val cloudChecking: Boolean = false,
@@ -65,7 +72,7 @@ data class JarvisUiState(
     val useFrontCamera: Boolean = true,
     val wakeWordServiceRunning: Boolean = false,
     val modelLoaded: Boolean = false,
-    val modelLabel: String = "Gemma 2 2B Q4 • Not loaded",
+    val modelLabel: String = "No model loaded • Open Models",
     val nativeLlamaAvailable: Boolean = LlamaEngine.nativeLibLoaded,
     val llmContextSize: Int = 2048,
     val llmThreads: Int = 4,
@@ -85,6 +92,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
     val faceTracker = FaceLandmarkerTracker(app)
     val syncEngine = AvatarSyncEngine()
     val automation = AutomationManager(app)
+    private val modelManager = ModelDownloadManager(app)
     private val memory = MemoryStore(app)
     private val cloudClient = CloudAvatarClient()
     private val llamaEngine = LlamaEngine()
@@ -101,6 +109,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
             val savedProvider = settingsStore.loadAiProvider()
             val savedModel = settingsStore.loadGeminiModel()
             val keySaved = settingsStore.loadGeminiApiKey().isNotBlank()
+            val downloaded = modelManager.downloadedFileIds()
             val label = buildModelLabel(savedProvider, keySaved, savedModel, false)
             JarvisUiState(
                 settings = settingsStore.loadSettings(),
@@ -108,6 +117,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                 geminiApiKeyConfigured = keySaved,
                 geminiModel = savedModel,
                 geminiVisionEnabled = settingsStore.loadGeminiVisionEnabled(),
+                downloadedModelIds = downloaded,
                 cloudTokenConfigured = settingsStore.loadCloudToken().isNotBlank(),
                 hardwareReport = HardwareCompatibilityChecker.inspect(app),
                 messages = memory.getRecentMessages(),
@@ -406,6 +416,90 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateLlmConfig(contextSize: Int, threads: Int) {
         _state.update { it.copy(llmContextSize = contextSize, llmThreads = threads) }
+    }
+
+    fun downloadModel(spec: LocalModelSpec) {
+        if (_state.value.activeDownload?.isActive == true) {
+            _state.update { it.copy(statusText = "Another download is already running — pause it first.") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(statusText = "Downloading ${spec.name}…") }
+            val result = modelManager.download(spec) { progress ->
+                _state.update { it.copy(activeDownload = progress) }
+            }
+            result.onSuccess {
+                _state.update {
+                    it.copy(
+                        downloadedModelIds = modelManager.downloadedFileIds(),
+                        activeDownload = null,
+                        statusText = "${spec.name} downloaded! Tap 'Load Model' to activate."
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        downloadedModelIds = modelManager.downloadedFileIds(),
+                        statusText = err.message ?: "Download failed"
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelModelDownload() {
+        modelManager.cancelActiveDownload()
+    }
+
+    fun loadCatalogModel(spec: LocalModelSpec) {
+        val file = modelManager.modelFile(spec)
+        if (!file.exists()) {
+            _state.update { it.copy(statusText = "${spec.name} is not downloaded yet.") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(aiBusy = true, statusText = "Loading ${spec.name}…") }
+            val cfg = _state.value
+            val res = llamaEngine.load(file.absolutePath, cfg.llmContextSize, cfg.llmThreads)
+            res.onSuccess {
+                llamaEngine.setTemplate(spec.template, spec.name)
+                settingsStore.saveAiProvider(AiProvider.LOCAL_GEMMA)
+                _state.update {
+                    it.copy(
+                        aiProvider = AiProvider.LOCAL_GEMMA,
+                        activeLocalModelId = spec.id,
+                        modelLoaded = true,
+                        modelLabel = "${spec.name} • Loaded (${cfg.llmContextSize} ctx)",
+                        statusText = "${spec.name} ready • 100% Offline!"
+                    )
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        modelLoaded = false,
+                        statusText = err.message ?: "Failed to load ${spec.name}"
+                    )
+                }
+            }
+            _state.update { it.copy(aiBusy = false) }
+        }
+    }
+
+    fun deleteCatalogModel(spec: LocalModelSpec) {
+        if (_state.value.activeLocalModelId == spec.id) {
+            llamaEngine.unload()
+        }
+        modelManager.deleteModel(spec)
+        _state.update { s ->
+            val wasActive = s.activeLocalModelId == spec.id
+            s.copy(
+                downloadedModelIds = modelManager.downloadedFileIds(),
+                activeLocalModelId = if (wasActive) null else s.activeLocalModelId,
+                modelLoaded = if (wasActive) false else s.modelLoaded,
+                modelLabel = if (wasActive) "No model loaded • Open Models" else s.modelLabel,
+                statusText = "Deleted ${spec.name}"
+            )
+        }
     }
 
     fun loadGemmaModel(uri: Uri) {

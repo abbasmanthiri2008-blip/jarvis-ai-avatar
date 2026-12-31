@@ -11,3 +11,5 @@ cloud_gpu_server/checkpoints/
 cloud_gpu_server/.env
 __pycache__/
 *.pyc
+**/.cxx/
+.cxx/

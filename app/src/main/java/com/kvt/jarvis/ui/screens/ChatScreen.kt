@@ -116,7 +116,7 @@ fun ChatScreen(
                     }
                 }
             }
-        } else if (state.aiProvider == AiProvider.LOCAL_GEMMA && !state.nativeLlamaAvailable) {
+        } else if (state.aiProvider == AiProvider.LOCAL_GEMMA && !state.modelLoaded) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = JarvisColors.SurfaceElevated),
                 modifier = Modifier
@@ -125,12 +125,15 @@ fun ChatScreen(
             ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        "Native llama.cpp engine is not compiled in this APK. Switch to Cloud Gemini API for instant Tamil AI chat, or rebuild with llama.cpp for offline Gemma 2.",
+                        if (state.nativeLlamaAvailable)
+                            "Download a FREE on-device model (Gemma 3 1B, Gemma 2 2B, Qwen 2.5 Tamil, Llama 3.2, SmolLM2, Phi 3.5) right inside the Models tab!"
+                        else
+                            "Native llama.cpp engine is not compiled in this APK. Switch to Cloud Gemini API or rebuild with llama.cpp.",
                         color = JarvisColors.Amber,
                         style = MaterialTheme.typography.bodySmall
                     )
                     OutlinedButton(onClick = onOpenAiSettings) {
-                        Text("Switch to Cloud Gemini API")
+                        Text(if (state.nativeLlamaAvailable) "Open Free Model Hub" else "Switch to Cloud Gemini API")
                     }
                 }
             }

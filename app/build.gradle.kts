@@ -13,18 +13,19 @@ val hasLlamaCppSource = file("${llamaCppDir.path}/CMakeLists.txt").exists()
 android {
     namespace = "com.kvt.jarvis"
     compileSdk = 35
+    ndkVersion = "27.3.13750724"
 
     defaultConfig {
         applicationId = "com.kvt.jarvis"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4.0-gemini-avatar"
+        versionCode = 5
+        versionName = "0.5.0-model-hub"
 
         buildConfigField("boolean", "HAS_NATIVE_LLAMA", hasLlamaCppSource.toString())
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += listOf("arm64-v8a")
         }
 
         if (hasLlamaCppSource) {
@@ -67,7 +68,7 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = false
+            useLegacyPackaging = true
         }
         resources {
             excludes += setOf(

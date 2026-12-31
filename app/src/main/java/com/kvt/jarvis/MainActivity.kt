@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VideoCall
 import androidx.compose.material3.*
@@ -17,14 +18,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.kvt.jarvis.ui.screens.AvatarStudioScreen
 import com.kvt.jarvis.ui.screens.ChatScreen
+import com.kvt.jarvis.ui.screens.ModelHubScreen
 import com.kvt.jarvis.ui.screens.SystemScreen
 import com.kvt.jarvis.ui.screens.VideoCallScreen
 import com.kvt.jarvis.ui.theme.JarvisColors
 import com.kvt.jarvis.ui.theme.JarvisTheme
 
 private enum class JarvisTab(val label: String, val icon: ImageVector) {
-    CALL("Avatar Call", Icons.Default.VideoCall),
-    CHAT("Gemma Chat", Icons.Default.Chat),
+    CALL("Call", Icons.Default.VideoCall),
+    CHAT("Chat", Icons.Default.Chat),
+    MODELS("Models", Icons.Default.Memory),
     STUDIO("Studio", Icons.Default.AutoFixHigh),
     SYSTEM("System", Icons.Default.Tune)
 }
@@ -56,7 +59,7 @@ private fun JarvisAppRoot(vm: JarvisViewModel) {
                         selected = activeTab == tab,
                         onClick = { activeTab = tab },
                         icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = { Text(tab.label) },
+                        label = { Text(tab.label, maxLines = 1) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = JarvisColors.Cyan,
                             selectedTextColor = JarvisColors.Cyan,
@@ -80,7 +83,12 @@ private fun JarvisAppRoot(vm: JarvisViewModel) {
                     state = state,
                     vm = vm,
                     onJumpToAvatar = { activeTab = JarvisTab.CALL },
-                    onOpenAiSettings = { activeTab = JarvisTab.SYSTEM }
+                    onOpenAiSettings = { activeTab = JarvisTab.MODELS }
+                )
+                JarvisTab.MODELS -> ModelHubScreen(
+                    state = state,
+                    vm = vm,
+                    onOpenGeminiSettings = { activeTab = JarvisTab.SYSTEM }
                 )
                 JarvisTab.STUDIO -> AvatarStudioScreen(state = state, vm = vm)
                 JarvisTab.SYSTEM -> SystemScreen(state = state, vm = vm)
