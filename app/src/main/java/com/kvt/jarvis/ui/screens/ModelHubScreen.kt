@@ -164,7 +164,7 @@ fun ModelHubScreen(
                 item {
                     Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                         Text(
-                            "No downloaded models yet. Switch to 'All (10)' and tap Download on Gemma 3 1B or Qwen 2.5 1.5B!",
+                            "No downloaded models yet. Switch to 'All (${ModelCatalog.ALL_FREE_MODELS.size})' and tap Download on Gemma 3 1B, Qwen 2.5 1.5B, or Dolphin 3.0 3B!",
                             style = MaterialTheme.typography.bodySmall,
                             color = JarvisColors.TextSecondary
                         )

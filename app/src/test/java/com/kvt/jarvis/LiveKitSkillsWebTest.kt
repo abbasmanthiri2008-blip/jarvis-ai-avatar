@@ -42,17 +42,25 @@ class LiveKitSkillsWebTest {
     }
 
     @Test
-    fun `web search tool detects real-time queries and parses instant answer json`() {
+    fun `google search tool detects queries and parses custom search json and news rss`() {
         assertTrue(WebSearchTool.shouldSearch("இன்று சென்னை வானிலை என்ன?"))
-        assertTrue(WebSearchTool.shouldSearch("/web latest android release"))
+        assertTrue(WebSearchTool.shouldSearch("/google latest android release"))
+        assertTrue(WebSearchTool.shouldSearch("/web chennai news"))
         assertFalse(WebSearchTool.shouldSearch("வணக்கம் நண்பா"))
-        assertEquals("latest android release", WebSearchTool.stripPrefix("/web latest android release"))
+        assertEquals("latest android release", WebSearchTool.stripPrefix("/google latest android release"))
 
-        val parsed = WebSearchTool.parseInstantAnswerJson(
-            """{"Heading":"Chennai","AbstractText":"Chennai is the capital of Tamil Nadu.","AbstractURL":"https://en.wikipedia.org/wiki/Chennai"}"""
+        val cseParsed = WebSearchTool.parseGoogleCustomSearchJson(
+            """{"items":[{"title":"Chennai - Wikipedia","snippet":"Chennai is the capital city of Tamil Nadu.","link":"https://en.wikipedia.org/wiki/Chennai"}]}"""
         )
-        assertEquals(1, parsed.size)
-        assertEquals("Chennai", parsed.first().title)
-        assertTrue(WebSearchTool.formatSnippetsForPrompt(parsed).contains("Live web search results"))
+        assertEquals(1, cseParsed.size)
+        assertEquals("Chennai - Wikipedia", cseParsed.first().title)
+        assertTrue(WebSearchTool.formatSnippetsForPrompt(cseParsed).contains("Live Google search results"))
+
+        val rssParsed = WebSearchTool.parseGoogleNewsRss(
+            """<rss><channel><item><title>Rain likely in Chennai - DD News</title><link>https://news.google.com/rss/articles/abc</link><pubDate>Thu, 31 Dec 2026 10:00:00 GMT</pubDate><source url="https://ddnews.gov.in">DD News</source></item></channel></rss>"""
+        )
+        assertEquals(1, rssParsed.size)
+        assertEquals("Rain likely in Chennai", rssParsed.first().title)
+        assertTrue(rssParsed.first().snippet.contains("DD News"))
     }
 }

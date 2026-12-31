@@ -70,6 +70,8 @@ data class JarvisUiState(
     val geminiTestStatus: String = "",
     val geminiTesting: Boolean = false,
     val offlineWebAccessEnabled: Boolean = true,
+    val googleSearchKeyConfigured: Boolean = false,
+    val googleSearchCx: String = "",
     val liveKitUrl: String = "",
     val liveKitTokenConfigured: Boolean = false,
     val liveKitState: LiveKitVoiceState = LiveKitVoiceState(),
@@ -149,7 +151,10 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
     val syncEngine = AvatarSyncEngine()
     val automation = AutomationManager(app)
     private val modelManager = ModelDownloadManager(app)
-    private val webSearchTool = WebSearchTool()
+    private val webSearchTool = WebSearchTool(
+        googleApiKeyProvider = { settingsStore.loadGoogleSearchApiKey() },
+        googleCxProvider = { settingsStore.loadGoogleSearchCx() }
+    )
     private val memory = MemoryStore(app)
     private val cloudClient = CloudAvatarClient()
     private val llamaEngine = LlamaEngine()
@@ -179,6 +184,8 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                 geminiModel = savedModel,
                 geminiVisionEnabled = settingsStore.loadGeminiVisionEnabled(),
                 offlineWebAccessEnabled = settingsStore.loadOfflineWebAccess(),
+                googleSearchKeyConfigured = settingsStore.loadGoogleSearchApiKey().isNotBlank(),
+                googleSearchCx = settingsStore.loadGoogleSearchCx(),
                 liveKitUrl = settingsStore.loadLiveKitUrl(),
                 liveKitTokenConfigured = settingsStore.loadLiveKitToken().isNotBlank(),
                 skills = skillStore.loadAllSkills(),
@@ -466,8 +473,38 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(
                 offlineWebAccessEnabled = enabled,
-                statusText = if (enabled) "Internet search enabled for offline models"
-                else "Strict offline mode — internet search disabled"
+                statusText = if (enabled) "Google Search enabled for offline models"
+                else "Strict offline mode — Google Search disabled"
+            )
+        }
+    }
+
+    fun saveGoogleSearchConfig(apiKey: String, cx: String) {
+        if (apiKey.isNotBlank()) settingsStore.saveGoogleSearchApiKey(apiKey)
+        settingsStore.saveGoogleSearchCx(cx)
+        val hasKey = settingsStore.loadGoogleSearchApiKey().isNotBlank()
+        val savedCx = settingsStore.loadGoogleSearchCx()
+        _state.update {
+            it.copy(
+                googleSearchKeyConfigured = hasKey,
+                googleSearchCx = savedCx,
+                statusText = if (hasKey && savedCx.isNotBlank()) {
+                    "Google Custom Search API saved — full web results active"
+                } else {
+                    "Google News RSS search active (add API key + cx for full Google web search)"
+                }
+            )
+        }
+    }
+
+    fun clearGoogleSearchKey() {
+        settingsStore.saveGoogleSearchApiKey("")
+        settingsStore.saveGoogleSearchCx("")
+        _state.update {
+            it.copy(
+                googleSearchKeyConfigured = false,
+                googleSearchCx = "",
+                statusText = "Google Search API key cleared (key-free Google News RSS still active)"
             )
         }
     }
@@ -928,9 +965,11 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
 
                     var webContext = ""
                     var searchedWeb = false
-                    val allowWeb = _state.value.offlineWebAccessEnabled || prompt.startsWith("/web ", ignoreCase = true)
+                    val allowWeb = _state.value.offlineWebAccessEnabled ||
+                        prompt.startsWith("/web ", ignoreCase = true) ||
+                        prompt.startsWith("/google ", ignoreCase = true)
                     if (allowWeb && WebSearchTool.shouldSearch(prompt)) {
-                        _state.update { it.copy(statusText = "Searching live web…") }
+                        _state.update { it.copy(statusText = "Searching Google…") }
                         webSearchTool.search(prompt, maxResults = 3).onSuccess { results ->
                             if (results.isNotEmpty()) {
                                 webContext = WebSearchTool.formatSnippetsForPrompt(results)
@@ -988,7 +1027,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     memory.addMessage("JARVIS", finalText, reply.emotion)
                     val secText = "${"%.1f".format(elapsedMs / 1000.0)}s"
-                    val badge = if (searchedWeb) " • Web" else ""
+                    val badge = if (searchedWeb) " • Google" else ""
                     _state.update {
                         it.copy(
                             messages = memory.getRecentMessages(),
@@ -1158,12 +1197,13 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
             }.getOrDefault(false)
             lines += "Microphone: ${if (micOk) "OK (Permission granted)" else "MISSING (Enable in Permissions)"}"
 
-            // 4. Web search check (only when enabled)
+            // 4. Google Search check (only when enabled)
             if (s.offlineWebAccessEnabled) {
                 val webRes = webSearchTool.search("Tamil Nadu", maxResults = 1)
-                lines += "Internet Search: ${if (webRes.isSuccess && webRes.getOrNull()?.isNotEmpty() == true) "OK (Live web reachable)" else "LIMITED (Check network)"}"
+                val mode = if (s.googleSearchKeyConfigured && s.googleSearchCx.isNotBlank()) "Custom Search API" else "Google News RSS"
+                lines += "Google Search: ${if (webRes.isSuccess && webRes.getOrNull()?.isNotEmpty() == true) "OK ($mode reachable)" else "LIMITED (Check network)"}"
             } else {
-                lines += "Internet Search: OFF (Strict offline mode)"
+                lines += "Google Search: OFF (Strict offline mode)"
             }
 
             _state.update {

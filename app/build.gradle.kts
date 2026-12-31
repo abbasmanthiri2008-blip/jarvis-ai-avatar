@@ -19,8 +19,8 @@ android {
         applicationId = "com.kvt.jarvis"
         minSdk = 29
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.2.0-luxury-voice-status"
+        versionCode = 13
+        versionName = "1.3.0-dolphin-google-search"
 
         buildConfigField("boolean", "HAS_NATIVE_LLAMA", hasLlamaCppSource.toString())
 

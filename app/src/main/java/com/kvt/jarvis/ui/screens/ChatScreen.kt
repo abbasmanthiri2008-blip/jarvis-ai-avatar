@@ -185,7 +185,7 @@ fun ChatScreen(
                         IconButton(onClick = { vm.setOfflineWebAccessEnabled(!state.offlineWebAccessEnabled) }) {
                             Icon(
                                 Icons.Default.Public,
-                                contentDescription = "Toggle web search access",
+                                contentDescription = "Toggle Google Search access",
                                 tint = if (state.offlineWebAccessEnabled) JarvisColors.Emerald else JarvisColors.TextSecondary
                             )
                         }
@@ -239,7 +239,7 @@ fun ChatScreen(
                         if (state.lastLatencyMs > 0L) append("${"%.1f".format(state.lastLatencyMs / 1000.0)}s")
                         if (state.offlineWebAccessEnabled) {
                             if (isNotEmpty()) append(" • ")
-                            append("WEB")
+                            append("GOOGLE")
                         }
                     }
                     if (latText.isNotBlank()) {

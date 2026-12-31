@@ -281,6 +281,20 @@ object ModelCatalog {
             description = "Powerful Qwen 3 4B for highest offline Tamil quality. Best on 12 GB+ RAM; slower on 8 GB devices.",
             licenseNote = "Apache 2.0 License.",
             template = PromptTemplate.CHATML
+        ),
+        LocalModelSpec(
+            id = "dolphin-3.0-llama-3.2-3b",
+            name = "Dolphin 3.0 Llama 3.2 3B",
+            family = "Cognitive Computations / Dolphin",
+            fileName = "Dolphin3.0-Llama3.2-3B-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/Dolphin3.0-Llama3.2-3B-GGUF/resolve/main/Dolphin3.0-Llama3.2-3B-Q4_K_M.gguf",
+            sizeBytes = 2_019_382_400L,
+            minRamGb = 7.0,
+            tamilRating = "Good",
+            badge = "NEW • DOLPHIN 3.0 3B",
+            description = "Fine-tuned Llama 3.2 3B instruct model with ChatML formatting for coding, reasoning, and general chat. Close background apps on 8 GB phones.",
+            licenseNote = "Llama 3.2 Community License.",
+            template = PromptTemplate.CHATML
         )
     )
 
@@ -313,6 +327,7 @@ object ModelCatalog {
     fun inferTemplate(fileName: String): PromptTemplate {
         val lower = fileName.lowercase()
         return when {
+            "dolphin" in lower -> PromptTemplate.CHATML
             "gemma" in lower -> PromptTemplate.GEMMA
             "qwen" in lower || "smollm" in lower -> PromptTemplate.CHATML
             "llama-3" in lower || "llama3" in lower -> PromptTemplate.LLAMA3

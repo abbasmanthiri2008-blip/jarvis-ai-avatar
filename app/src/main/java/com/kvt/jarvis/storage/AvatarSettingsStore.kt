@@ -141,6 +141,20 @@ class AvatarSettingsStore(context: Context) {
         prefs.edit().putBoolean("offline_web_access", enabled).apply()
     }
 
+    fun loadGoogleSearchApiKey(): String =
+        securePrefs?.getString("google_cse_api_key", "").orEmpty()
+
+    fun saveGoogleSearchApiKey(apiKey: String) {
+        securePrefs?.edit()?.putString("google_cse_api_key", apiKey.trim())?.apply()
+    }
+
+    fun loadGoogleSearchCx(): String =
+        prefs.getString("google_cse_cx", "").orEmpty()
+
+    fun saveGoogleSearchCx(cx: String) {
+        prefs.edit().putString("google_cse_cx", cx.trim()).apply()
+    }
+
     fun customPortraitFile(): File {
         val dir = File(appContext.filesDir, "avatars").apply { mkdirs() }
         return File(dir, "custom_portrait.jpg")
