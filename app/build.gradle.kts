@@ -19,8 +19,8 @@ android {
         applicationId = "com.kvt.jarvis"
         minSdk = 29
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.6.0-livekit-skills"
+        versionCode = 7
+        versionName = "0.7.0-smooth-chat-ime"
 
         buildConfigField("boolean", "HAS_NATIVE_LLAMA", hasLlamaCppSource.toString())
 
@@ -31,7 +31,10 @@ android {
         if (hasLlamaCppSource) {
             externalNativeBuild {
                 cmake {
-                    arguments += listOf("-DANDROID_STL=c++_shared")
+                    arguments += listOf(
+                        "-DANDROID_STL=c++_shared",
+                        "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384"
+                    )
                 }
             }
         }
@@ -108,8 +111,8 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // On-device real 478-landmark 3D face mesh + 52 ARKit blendshapes (Mode A & user context)
-    implementation("com.google.mediapipe:tasks-vision:0.10.21")
+    // On-device real 478-landmark 3D face mesh + 52 ARKit blendshapes (Mode A & user context, 16 KB aligned)
+    implementation("com.google.mediapipe:tasks-vision:0.10.29")
 
     // Front camera live preview & visual context tracking (explicit user permission)
     implementation("androidx.camera:camera-core:1.4.1")

@@ -60,6 +60,7 @@ fun SystemScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(JarvisColors.Background)
+            .statusBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)

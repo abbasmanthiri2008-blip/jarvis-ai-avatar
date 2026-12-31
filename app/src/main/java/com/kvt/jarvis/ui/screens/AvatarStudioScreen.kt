@@ -53,6 +53,7 @@ fun AvatarStudioScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(JarvisColors.Background)
+            .statusBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)

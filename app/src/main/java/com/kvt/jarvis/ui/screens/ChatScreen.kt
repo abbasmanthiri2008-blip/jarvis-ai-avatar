@@ -9,6 +9,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -24,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -40,6 +42,18 @@ fun ChatScreen(
 ) {
     val context = LocalContext.current
     var input by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
+
+    val imeOpen = imeBottomPx > 0
+
+    // Auto-scroll smoothly to the newest message whenever a message arrives or keyboard opens
+    LaunchedEffect(state.messages.size, state.aiBusy, imeOpen) {
+        val total = state.messages.size + if (state.aiBusy) 1 else 0
+        if (total > 0) {
+            listState.animateScrollToItem(total - 1)
+        }
+    }
 
     val micPerm = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -55,8 +69,9 @@ fun ChatScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(JarvisColors.Background)
+            .statusBarsPadding()
     ) {
-        // Ultra-clean top bar — model upload/load status removed as requested!
+        // Ultra-clean top bar — model upload/load status removed as requested
         Surface(color = JarvisColors.Surface) {
             Row(
                 modifier = Modifier
@@ -90,11 +105,14 @@ fun ChatScreen(
             }
         }
 
+        // Scrollable chat view stays fully visible above the lifted input bar & keyboard
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp),
+            contentPadding = PaddingValues(vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(state.messages, key = { it.id }) { msg ->
@@ -159,10 +177,17 @@ fun ChatScreen(
             }
         }
 
-        Surface(color = JarvisColors.Surface) {
-            Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                // Quick active AI Skill Pack chips
-                if (activeSkills.isNotEmpty()) {
+        // Floating ChatGPT/Gemini-style composer bar riding flush above the soft keyboard
+        Surface(
+            color = JarvisColors.Surface,
+            tonalElevation = 4.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (activeSkills.isNotEmpty() && !imeOpen) {
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -182,7 +207,10 @@ fun ChatScreen(
                     }
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     IconButton(onClick = {
                         val granted = ContextCompat.checkSelfPermission(
                             context, Manifest.permission.RECORD_AUDIO
@@ -200,8 +228,18 @@ fun ChatScreen(
                         value = input,
                         onValueChange = { input = it },
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text(if (state.isListening) "கேட்கிறேன்…" else "சொல்லுங்கள் சார்…") },
-                        maxLines = 4
+                        shape = RoundedCornerShape(24.dp),
+                        placeholder = {
+                            Text(if (state.isListening) "கேட்கிறேன்…" else "சொல்லுங்கள் சார்…")
+                        },
+                        maxLines = 5,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = JarvisColors.Cyan,
+                            unfocusedBorderColor = JarvisColors.CardBorder,
+                            focusedTextColor = JarvisColors.TextPrimary,
+                            unfocusedTextColor = JarvisColors.TextPrimary,
+                            cursorColor = JarvisColors.Cyan
+                        )
                     )
                     IconButton(
                         enabled = !state.aiBusy && input.isNotBlank(),
@@ -211,7 +249,11 @@ fun ChatScreen(
                             vm.sendUserPrompt(toSend, speakReply = true)
                         }
                     ) {
-                        Icon(Icons.Default.Send, contentDescription = "Send", tint = JarvisColors.Cyan)
+                        Icon(
+                            Icons.Default.Send,
+                            contentDescription = "Send",
+                            tint = if (input.isNotBlank() && !state.aiBusy) JarvisColors.Cyan else JarvisColors.TextSecondary
+                        )
                     }
                 }
             }
