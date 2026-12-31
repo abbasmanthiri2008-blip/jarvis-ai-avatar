@@ -61,6 +61,44 @@ fun SystemScreen(
         }
     }
 
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var micGranted by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+    }
+    var camGranted by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+    }
+    var notifGranted by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < 33 ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    fun refreshPermissions() {
+        micGranted = runCatching {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+        camGranted = runCatching {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+        notifGranted = Build.VERSION.SDK_INT < 33 || runCatching {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) refreshPermissions()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { refreshPermissions() }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -70,11 +108,101 @@ fun SystemScreen(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            "System • LiveKit • Skills",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            androidx.compose.foundation.Image(
+                painter = androidx.compose.ui.res.painterResource(id = com.kvt.jarvis.R.drawable.jarvis_logo_mark),
+                contentDescription = "JARVIS",
+                modifier = Modifier
+                    .size(34.dp)
+                    .then(Modifier)
+            )
+            Column {
+                Text(
+                    "System • Permissions • AI",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    "Enable permissions, voice packs & brain settings in one place",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = JarvisColors.TextSecondary
+                )
+            }
+        }
+
+        // 0. In-App Permission Center (All permissions in one place!)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = JarvisColors.Surface),
+            shape = RoundedCornerShape(18.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, JarvisColors.CardBorderGlow)
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Permissions & Voice Center", color = JarvisColors.Cyan, fontWeight = FontWeight.Bold)
+                PermissionRow(
+                    title = "Microphone (Voice Input)",
+                    granted = micGranted,
+                    onEnable = { runCatching { permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) } }
+                )
+                PermissionRow(
+                    title = "Camera (Live Tracking & Vision)",
+                    granted = camGranted,
+                    onEnable = { runCatching { permLauncher.launch(arrayOf(Manifest.permission.CAMERA)) } }
+                )
+                if (Build.VERSION.SDK_INT >= 33) {
+                    PermissionRow(
+                        title = "Notifications (Service & Downloads)",
+                        granted = notifGranted,
+                        onEnable = { runCatching { permLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) } }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Phone Voice Pack (TTS)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            state.ttsVoiceTier,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (state.ttsVoiceTier.contains("Tamil", true)) JarvisColors.Emerald else JarvisColors.Amber
+                        )
+                    }
+                    OutlinedButton(onClick = { vm.requestAutomationConfirmation("open_tts") }) {
+                        Text("TTS Settings", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val missing = buildList {
+                        if (!micGranted) add(Manifest.permission.RECORD_AUDIO)
+                        if (!camGranted) add(Manifest.permission.CAMERA)
+                        if (Build.VERSION.SDK_INT >= 33 && !notifGranted) add(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    Button(
+                        enabled = missing.isNotEmpty(),
+                        onClick = { runCatching { permLauncher.launch(missing.toTypedArray()) } },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (missing.isEmpty()) "All Permissions Enabled" else "Enable All Missing")
+                    }
+                    OutlinedButton(onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    android.net.Uri.fromParts("package", context.packageName, null)
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    }) {
+                        Text("App Info")
+                    }
+                }
+            }
+        }
 
         // 1. LiveKit Real-Time Voice Agent Card
         Card(colors = CardDefaults.cardColors(containerColor = JarvisColors.Surface), shape = RoundedCornerShape(16.dp)) {
@@ -422,15 +550,57 @@ fun SystemScreen(
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF2B1717)), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Last Crash Log (for debugging)", color = JarvisColors.Coral, fontWeight = FontWeight.Bold)
-                    Text(
-                        state.lastCrashLog.take(1500),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = JarvisColors.TextPrimary
-                    )
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text(
+                            state.lastCrashLog.take(1500),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = JarvisColors.TextPrimary
+                        )
+                    }
                     OutlinedButton(onClick = { vm.clearCrashLog() }) {
                         Text("Clear Crash Log")
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionRow(
+    title: String,
+    granted: Boolean,
+    onEnable: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+            Text(
+                if (granted) "GRANTED" else "NOT ENABLED",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (granted) JarvisColors.Emerald else JarvisColors.Amber
+            )
+        }
+        if (granted) {
+            Surface(
+                color = JarvisColors.Emerald.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text(
+                    "ON",
+                    color = JarvisColors.Emerald,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        } else {
+            FilledTonalButton(onClick = onEnable) {
+                Text("Enable", style = MaterialTheme.typography.labelSmall)
             }
         }
     }

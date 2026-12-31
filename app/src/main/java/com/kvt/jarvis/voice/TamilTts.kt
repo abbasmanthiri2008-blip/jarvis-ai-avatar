@@ -21,13 +21,14 @@ data class TtsVoiceInfo(
 )
 
 /**
- * Crash-proof strict offline Tamil TTS engine.
+ * Reliable, crash-proof Tamil-first TTS engine with graceful voice fallback.
  *
- * - Only selects installed offline voices (`!isNetworkConnectionRequired`), prioritizing Tamil (`ta`).
- * - Guards `MediaPlayer` with `playerLock` so GL-thread lip-sync clock polling can never race
- *   with Main-thread stop/release.
- * - Guards all Android TTS engine calls against vendor ROM exceptions.
- * - Prunes stale synthesized WAV files in cache automatically.
+ * Priority order (so JARVIS actually SPEAKS out loud instead of staying mute!):
+ *  1. Offline Tamil voice (`ta`, `!isNetworkConnectionRequired`) — best!
+ *  2. Any installed Tamil voice (`ta`, e.g. Google TTS voice before offline download)
+ *  3. Offline Indian/US English voice fallback (with honest notice to install Tamil voice pack)
+ *
+ * Guards `MediaPlayer` with `playerLock` so GL-thread clock reads never race with Main-thread release.
  */
 class TamilTts(
     context: Context,
@@ -46,6 +47,7 @@ class TamilTts(
     }
     private var mediaPlayer: MediaPlayer? = null
     @Volatile private var ready = false
+    @Volatile private var voiceTierLabel: String = "Checking…"
     private var availableVoices: List<Voice> = emptyList()
     private var selectedVoice: Voice? = null
     private var speechRate: Float = 0.96f
@@ -54,29 +56,56 @@ class TamilTts(
     override fun onInit(status: Int) {
         if (status != TextToSpeech.SUCCESS) {
             ready = false
+            voiceTierLabel = "Unavailable"
             mainHandler.post { onStatus("TTS initialization failed") }
             return
         }
 
         val engine = tts ?: return
         try {
-            val allOffline = engine.voices
-                ?.filter { !it.isNetworkConnectionRequired }
-                ?.sortedByDescending { it.quality }
-                .orEmpty()
+            val allVoices = engine.voices?.sortedByDescending { it.quality }.orEmpty()
+            val tamilOffline = allVoices.filter { it.locale.language == "ta" && !it.isNetworkConnectionRequired }
+            val tamilAny = allVoices.filter { it.locale.language == "ta" }
+            val englishFallback = allVoices.filter {
+                !it.isNetworkConnectionRequired && it.locale.language == "en"
+            }.sortedByDescending { if (it.locale.country.equals("IN", true)) 1 else 0 }
 
-            val tamilOffline = allOffline.filter { it.locale.language == "ta" }
-            availableVoices = if (tamilOffline.isNotEmpty()) tamilOffline else emptyList()
+            val chosenPool: List<Voice>
+            val tierMsg: String
+            when {
+                tamilOffline.isNotEmpty() -> {
+                    chosenPool = tamilOffline
+                    voiceTierLabel = "Offline Tamil (${tamilOffline.size})"
+                    tierMsg = "Offline Tamil voice ready (${tamilOffline.size} installed)"
+                }
+                tamilAny.isNotEmpty() -> {
+                    chosenPool = tamilAny
+                    voiceTierLabel = "Tamil Voice (${tamilAny.size})"
+                    tierMsg = "Tamil voice ready (download offline pack in TTS settings for zero-data speech)"
+                }
+                englishFallback.isNotEmpty() -> {
+                    chosenPool = englishFallback.take(4)
+                    voiceTierLabel = "English Fallback"
+                    tierMsg = "Using English fallback voice — install Tamil (India) voice in Android TTS settings for Tamil speech."
+                }
+                else -> {
+                    chosenPool = emptyList()
+                    voiceTierLabel = "Missing"
+                    tierMsg = "No TTS voice installed. Open Permissions → TTS Settings to install Tamil (India)."
+                }
+            }
 
+            availableVoices = chosenPool
             val infoList = availableVoices.map { v ->
                 val qLabel = when {
                     v.quality >= Voice.QUALITY_VERY_HIGH -> "Studio"
                     v.quality >= Voice.QUALITY_HIGH -> "High"
                     else -> "Standard"
                 }
+                val netTag = if (v.isNetworkConnectionRequired) " • Net" else ""
                 TtsVoiceInfo(
                     name = v.name,
-                    label = "${v.locale.displayName} • $qLabel",
+                    label = "${v.locale.displayName} • $qLabel$netTag",
                     language = v.locale.toLanguageTag(),
                     quality = v.quality
                 )
@@ -84,10 +113,10 @@ class TamilTts(
             mainHandler.post { onVoicesLoaded(infoList) }
 
             if (availableVoices.isEmpty()) {
-                ready = false
-                mainHandler.post {
-                    onStatus("Offline Tamil voice not installed. Install Tamil (India) offline voice in Android TTS settings.")
-                }
+                // Still attempt default system locale as last-chance spoken voice
+                val langRes = try { engine.setLanguage(Locale("ta", "IN")) } catch (_: Throwable) { TextToSpeech.LANG_NOT_SUPPORTED }
+                ready = langRes >= TextToSpeech.LANG_AVAILABLE
+                mainHandler.post { onStatus(if (ready) "System Tamil TTS ready" else tierMsg) }
                 return
             }
 
@@ -95,21 +124,23 @@ class TamilTts(
             try { engine.voice = selectedVoice } catch (_: Throwable) {}
             try { engine.setSpeechRate(speechRate) } catch (_: Throwable) {}
             try { engine.setPitch(speechPitch) } catch (_: Throwable) {}
-            val languageResult = try {
-                engine.setLanguage(Locale("ta", "IN"))
-            } catch (_: Throwable) {
-                TextToSpeech.LANG_NOT_SUPPORTED
+            if (tamilAny.isNotEmpty()) {
+                try { engine.setLanguage(Locale("ta", "IN")) } catch (_: Throwable) {}
+            } else {
+                try { engine.setLanguage(selectedVoice?.locale ?: Locale("en", "IN")) } catch (_: Throwable) {}
             }
-            ready = languageResult >= TextToSpeech.LANG_AVAILABLE
-            val msg = if (ready) "Offline Tamil voice ready (${availableVoices.size} available)" else "Tamil voice unavailable"
-            mainHandler.post { onStatus(msg) }
+            ready = true
+            mainHandler.post { onStatus(tierMsg) }
         } catch (e: Throwable) {
             ready = false
+            voiceTierLabel = "Error"
             mainHandler.post { onStatus("TTS setup error: ${e.message ?: "unknown"}") }
         }
     }
 
     fun isReady(): Boolean = ready
+
+    fun getVoiceTierLabel(): String = voiceTierLabel
 
     fun selectVoice(voiceName: String?, rate: Float, pitch: Float) {
         speechRate = rate.coerceIn(0.6f, 1.6f)
@@ -135,7 +166,7 @@ class TamilTts(
             return
         }
         if (!ready) {
-            mainHandler.post { onStatus("Offline Tamil TTS not installed — running visual phoneme preview only") }
+            mainHandler.post { onStatus("No TTS voice ready — install Tamil voice in System → Permissions") }
             onDone()
             return
         }
@@ -145,7 +176,6 @@ class TamilTts(
 
         val cacheDir = File(appContext.cacheDir, "tts_sync").apply {
             mkdirs()
-            // Prune stale wav files so cache stays tiny
             listFiles()?.filter { it.name.endsWith(".wav") }?.forEach {
                 try { it.delete() } catch (_: Throwable) {}
             }
@@ -258,7 +288,7 @@ class TamilTts(
     fun speak(text: String) {
         val clean = EmotionContextAnalyzer.stripEmotionTag(text).trim()
         if (!ready || clean.isBlank()) {
-            mainHandler.post { onStatus("Tamil offline TTS is not ready") }
+            mainHandler.post { onStatus("TTS voice is not ready") }
             return
         }
         try {

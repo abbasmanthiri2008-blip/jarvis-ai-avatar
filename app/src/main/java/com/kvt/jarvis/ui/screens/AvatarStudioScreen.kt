@@ -415,6 +415,7 @@ private fun StudioSectionCard(title: String, content: @Composable ColumnScope.()
     Card(
         colors = CardDefaults.cardColors(containerColor = JarvisColors.Surface),
         shape = RoundedCornerShape(18.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, JarvisColors.CardBorder),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(

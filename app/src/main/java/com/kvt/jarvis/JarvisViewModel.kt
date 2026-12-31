@@ -92,11 +92,13 @@ data class JarvisUiState(
     val modelLabel: String = "",
     val nativeLlamaAvailable: Boolean = LlamaEngine.nativeLibLoaded,
     val llmContextSize: Int = 2048,
-    val llmThreads: Int = 4,
+    val llmThreads: Int = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(3, 6),
     val aiBusy: Boolean = false,
+    val aiElapsedSeconds: Int = 0,
     val statusText: String = "Ready • Local-first Mode A",
     val lastSpokenCaption: String = "",
-    val ttsStatus: String = "Checking offline Tamil voices…",
+    val ttsStatus: String = "Checking Tamil voices…",
+    val ttsVoiceTier: String = "Checking…",
     val availableVoices: List<TtsVoiceInfo> = emptyList(),
     val messages: List<StoredMessage> = emptyList(),
     val memoryFacts: List<StoredFact> = emptyList(),
@@ -124,6 +126,8 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
 
     @Volatile private var latestCameraSnapshotJpeg: ByteArray? = null
     @Volatile private var latestCameraSnapshotTimeMs: Long = 0L
+    private var generationJob: kotlinx.coroutines.Job? = null
+    private var timerJob: kotlinx.coroutines.Job? = null
 
     private val _state = MutableStateFlow(
         run {
@@ -158,12 +162,15 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
 
     val tts: TamilTts = TamilTts(
         context = app,
-        onStatus = { msg -> _state.update { it.copy(ttsStatus = msg) } },
+        onStatus = { msg ->
+            _state.update { it.copy(ttsStatus = msg, ttsVoiceTier = getTtsTierSafe()) }
+        },
         onVoicesLoaded = { voices ->
             _state.update { s ->
                 val chosen = s.settings.selectedVoiceName ?: voices.firstOrNull()?.name
                 s.copy(
                     availableVoices = voices,
+                    ttsVoiceTier = getTtsTierSafe(),
                     settings = s.settings.copy(selectedVoiceName = chosen)
                 )
             }
@@ -171,6 +178,8 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
             selectVoiceInternal(current.selectedVoiceName, current.speechRate, current.speechPitch)
         }
     )
+
+    private fun getTtsTierSafe(): String = try { tts.getVoiceTierLabel() } catch (_: Throwable) { "Checking…" }
 
     private fun selectVoiceInternal(voiceName: String?, rate: Float, pitch: Float) {
         tts.selectVoice(voiceName, rate, pitch)
@@ -284,7 +293,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                 tts.stop()
                 syncEngine.stopSpeech()
                 syncEngine.setExpression(AvatarExpression.HAPPY, holdMs = 1200L)
-                stt.start(preferOffline = true)
+                stt.start(preferOffline = false)
             }
         } catch (e: Throwable) {
             _state.update {
@@ -764,15 +773,35 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun cancelGeneration() {
+        llamaEngine.cancelGeneration()
+        generationJob?.cancel()
+        generationJob = null
+        timerJob?.cancel()
+        timerJob = null
+        _state.update {
+            it.copy(
+                aiBusy = false,
+                aiElapsedSeconds = 0,
+                statusText = "Generation stopped"
+            )
+        }
+    }
+
     fun sendUserPrompt(text: String, speakReply: Boolean = true) {
         val prompt = text.trim()
-        if (prompt.isEmpty() || _state.value.aiBusy) return
+        if (prompt.isEmpty()) return
+        if (_state.value.aiBusy) {
+            _state.update { it.copy(statusText = "Generating previous reply… tap Stop to cancel") }
+            return
+        }
 
         memory.addMessage("நீ", prompt, AvatarExpression.NEUTRAL)
         _state.update {
             it.copy(
                 messages = memory.getRecentMessages(),
                 aiBusy = true,
+                aiElapsedSeconds = 0,
                 statusText = "JARVIS யோசிக்கிறது…"
             )
         }
@@ -797,6 +826,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                 it.copy(
                     messages = memory.getRecentMessages(),
                     aiBusy = false,
+                    aiElapsedSeconds = 0,
                     activeExpression = emo,
                     statusText = if (snap.aiProvider == AiProvider.CLOUD_GEMINI)
                         "Gemini key needed (System tab)" else "Select a model in Models tab"
@@ -806,93 +836,119 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
-        viewModelScope.launch {
-            val historyPairs = _state.value.messages
-                .windowed(size = 2, step = 1)
-                .filter { it[0].role == "நீ" && it[1].role == "JARVIS" }
-                .map { it[0].text to it[1].text }
-            val facts = _state.value.memoryFacts.map { it.content }
-            val skillInstructions = SkillPromptComposer.composeInstructions(_state.value.skills)
-            val userCtx = _state.value.userVisualContext
-            val userMood = if (userCtx.faceDetected) {
-                when {
-                    userCtx.smileScore > 0.5f -> "smiling"
-                    userCtx.surpriseScore > 0.55f -> "surprised"
-                    userCtx.frownScore > 0.5f -> "concerned"
-                    else -> "neutral"
-                }
-            } else null
+        timerJob?.cancel()
+        timerJob = viewModelScope.launch {
+            var sec = 0
+            while (_state.value.aiBusy) {
+                kotlinx.coroutines.delay(1000L)
+                sec++
+                _state.update { it.copy(aiElapsedSeconds = sec) }
+            }
+        }
 
-            // Optional live DuckDuckGo web search for offline local models (or /web prefix)
-            var webContext = ""
-            var searchedWeb = false
-            val allowWeb = _state.value.offlineWebAccessEnabled || prompt.startsWith("/web ", ignoreCase = true)
-            if (allowWeb && WebSearchTool.shouldSearch(prompt)) {
-                _state.update { it.copy(statusText = "Searching live web…") }
-                webSearchTool.search(prompt, maxResults = 3).onSuccess { results ->
-                    if (results.isNotEmpty()) {
-                        webContext = WebSearchTool.formatSnippetsForPrompt(results)
-                        searchedWeb = true
+        generationJob = viewModelScope.launch {
+            try {
+                val historyPairs = _state.value.messages
+                    .dropLast(1)
+                    .windowed(size = 2, step = 1)
+                    .filter { it[0].role == "நீ" && it[1].role == "JARVIS" }
+                    .map { it[0].text to it[1].text }
+                val facts = _state.value.memoryFacts.map { it.content }
+                val skillInstructions = SkillPromptComposer.composeInstructions(_state.value.skills)
+                val userCtx = _state.value.userVisualContext
+                val userMood = if (userCtx.faceDetected) {
+                    when {
+                        userCtx.smileScore > 0.5f -> "smiling"
+                        userCtx.surpriseScore > 0.55f -> "surprised"
+                        userCtx.frownScore > 0.5f -> "concerned"
+                        else -> "neutral"
+                    }
+                } else null
+
+                var webContext = ""
+                var searchedWeb = false
+                val allowWeb = _state.value.offlineWebAccessEnabled || prompt.startsWith("/web ", ignoreCase = true)
+                if (allowWeb && WebSearchTool.shouldSearch(prompt)) {
+                    _state.update { it.copy(statusText = "Searching live web…") }
+                    webSearchTool.search(prompt, maxResults = 3).onSuccess { results ->
+                        if (results.isNotEmpty()) {
+                            webContext = WebSearchTool.formatSnippetsForPrompt(results)
+                            searchedWeb = true
+                        }
                     }
                 }
-            }
 
-            val cleanPrompt = WebSearchTool.stripPrefix(prompt)
-            val replyRes = when (_state.value.aiProvider) {
-                AiProvider.CLOUD_GEMINI -> {
-                    val nowMs = System.nanoTime() / 1_000_000L
-                    val freshImg = if (_state.value.geminiVisionEnabled &&
-                        _state.value.settings.enableUserCameraContext &&
-                        latestCameraSnapshotJpeg != null &&
-                        (nowMs - latestCameraSnapshotTimeMs) < 3500L
-                    ) latestCameraSnapshotJpeg else null
+                val cleanPrompt = WebSearchTool.stripPrefix(prompt)
+                val replyRes = when (_state.value.aiProvider) {
+                    AiProvider.CLOUD_GEMINI -> {
+                        val nowMs = System.nanoTime() / 1_000_000L
+                        val freshImg = if (_state.value.geminiVisionEnabled &&
+                            _state.value.settings.enableUserCameraContext &&
+                            latestCameraSnapshotJpeg != null &&
+                            (nowMs - latestCameraSnapshotTimeMs) < 3500L
+                        ) latestCameraSnapshotJpeg else null
 
-                    geminiEngine.replyWithImage(
-                        prompt = cleanPrompt,
-                        conversation = historyPairs,
-                        memoryFacts = facts,
-                        userMoodHint = userMood,
-                        imageJpegBytes = freshImg,
-                        skillInstructions = skillInstructions,
-                        webContext = webContext
-                    )
+                        geminiEngine.replyWithImage(
+                            prompt = cleanPrompt,
+                            conversation = historyPairs,
+                            memoryFacts = facts,
+                            userMoodHint = userMood,
+                            imageJpegBytes = freshImg,
+                            skillInstructions = skillInstructions,
+                            webContext = webContext
+                        )
+                    }
+                    AiProvider.LOCAL_GEMMA -> {
+                        llamaEngine.replyWithContext(
+                            prompt = cleanPrompt,
+                            conversation = historyPairs,
+                            memoryFacts = facts,
+                            userMoodHint = userMood,
+                            skillInstructions = skillInstructions,
+                            webContext = webContext
+                        )
+                    }
                 }
-                AiProvider.LOCAL_GEMMA -> {
-                    llamaEngine.replyWithContext(
-                        prompt = cleanPrompt,
-                        conversation = historyPairs,
-                        memoryFacts = facts,
-                        userMoodHint = userMood,
-                        skillInstructions = skillInstructions,
-                        webContext = webContext
-                    )
-                }
-            }
 
-            replyRes.onSuccess { reply ->
-                memory.addMessage("JARVIS", reply.displayText, reply.emotion)
-                val badge = if (searchedWeb) " • Web" else ""
-                _state.update {
-                    it.copy(
-                        messages = memory.getRecentMessages(),
-                        aiBusy = false,
-                        activeExpression = reply.emotion,
-                        statusText = "${it.aiProvider.shortLabel}$badge • ${reply.emotion.displayName}"
-                    )
+                replyRes.onSuccess { reply ->
+                    val finalText = reply.displayText.trim().ifEmpty {
+                        "சரி சார், மீண்டும் ஒருமுறை தெளிவாகச் சொல்லுங்கள்."
+                    }
+                    memory.addMessage("JARVIS", finalText, reply.emotion)
+                    val badge = if (searchedWeb) " • Web" else ""
+                    _state.update {
+                        it.copy(
+                            messages = memory.getRecentMessages(),
+                            aiBusy = false,
+                            aiElapsedSeconds = 0,
+                            activeExpression = reply.emotion,
+                            statusText = "${it.aiProvider.shortLabel}$badge • ${reply.emotion.displayName}"
+                        )
+                    }
+                    if (speakReply) speakWithAvatar(finalText, reply.emotion)
+                }.onFailure { err ->
+                    val msg = if (err.message?.contains("stopped", ignoreCase = true) == true) {
+                        "நிறுத்தப்பட்டது சார்."
+                    } else {
+                        "பிழை: ${err.message}"
+                    }
+                    memory.addMessage("JARVIS", msg, AvatarExpression.SAD)
+                    _state.update {
+                        it.copy(
+                            messages = memory.getRecentMessages(),
+                            aiBusy = false,
+                            aiElapsedSeconds = 0,
+                            activeExpression = AvatarExpression.SAD,
+                            statusText = "Generation failed"
+                        )
+                    }
+                    syncEngine.setExpression(AvatarExpression.SAD, holdMs = 3000L)
                 }
-                if (speakReply) speakWithAvatar(reply.displayText, reply.emotion)
-            }.onFailure { err ->
-                val msg = "பிழை: ${err.message}"
-                memory.addMessage("JARVIS", msg, AvatarExpression.SAD)
-                _state.update {
-                    it.copy(
-                        messages = memory.getRecentMessages(),
-                        aiBusy = false,
-                        activeExpression = AvatarExpression.SAD,
-                        statusText = "Generation failed"
-                    )
-                }
-                syncEngine.setExpression(AvatarExpression.SAD, holdMs = 3500L)
+            } finally {
+                timerJob?.cancel()
+                timerJob = null
+                generationJob = null
+                _state.update { it.copy(aiBusy = false, aiElapsedSeconds = 0) }
             }
         }
     }

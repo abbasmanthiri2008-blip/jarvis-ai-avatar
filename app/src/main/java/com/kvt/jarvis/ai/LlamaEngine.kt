@@ -14,6 +14,7 @@ class LlamaEngine : AiEngine {
 
     private external fun nativeLoad(path: String, contextSize: Int, threads: Int): Boolean
     private external fun nativeGenerateBytes(promptUtf8: ByteArray, maxTokens: Int): ByteArray?
+    private external fun nativeCancel()
     private external fun nativeUnload()
 
     @Volatile private var loaded = false
@@ -95,6 +96,12 @@ class LlamaEngine : AiEngine {
         return loaded
     }
 
+    fun cancelGeneration() {
+        if (nativeLibLoaded) {
+            try { nativeCancel() } catch (_: Throwable) {}
+        }
+    }
+
     @Synchronized
     fun generate(
         userText: String,
@@ -115,7 +122,8 @@ class LlamaEngine : AiEngine {
             userText = userText
         )
 
-        val rawBytes = nativeGenerateBytes(prompt.toByteArray(Charsets.UTF_8), 128)
+        val tokenBudget = if (userText.trim().length <= 14) 64 else 96
+        val rawBytes = nativeGenerateBytes(prompt.toByteArray(Charsets.UTF_8), tokenBudget)
             ?: throw IllegalStateException("ERROR: native generator returned null.")
         val result = String(rawBytes, Charsets.UTF_8)
         if (result.startsWith("ERROR:")) throw IllegalStateException(result)

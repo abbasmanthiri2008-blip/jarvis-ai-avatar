@@ -17,6 +17,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kvt.jarvis.JarvisUiState
@@ -251,15 +252,28 @@ private fun ModelCatalogCard(
                         color = JarvisColors.TextSecondary
                     )
                 }
+                val isHeavy = spec.sizeBytes >= 1_850_000_000L
                 Surface(
-                    color = if (ramFits) JarvisColors.SurfaceElevated else androidx.compose.ui.graphics.Color(0xFF3A2810),
+                    color = when {
+                        !ramFits -> Color(0xFF3A1B1B)
+                        isHeavy -> Color(0xFF3A2810)
+                        else -> JarvisColors.SurfaceElevated
+                    },
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Text(
-                        "${"%.0f".format(spec.minRamGb)}GB+ RAM",
+                        when {
+                            !ramFits -> "Low RAM"
+                            isHeavy -> "Slow on 8GB"
+                            else -> "Fast • ${"%.0f".format(spec.minRamGb)}GB+"
+                        },
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (ramFits) JarvisColors.Emerald else JarvisColors.Amber
+                        color = when {
+                            !ramFits -> JarvisColors.Coral
+                            isHeavy -> JarvisColors.Amber
+                            else -> JarvisColors.Emerald
+                        }
                     )
                 }
             }

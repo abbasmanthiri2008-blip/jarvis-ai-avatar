@@ -2,6 +2,7 @@
 #include <string>
 #include <vector>
 #include <mutex>
+#include <atomic>
 #include <algorithm>
 #include "llama.cpp/include/llama.h"
 
@@ -9,6 +10,7 @@ static llama_model * g_model = nullptr;
 static llama_context * g_ctx = nullptr;
 static const llama_vocab * g_vocab = nullptr;
 static std::mutex g_mutex;
+static std::atomic<bool> g_cancel{false};
 static bool g_backend_ready = false;
 
 static void release_model() {
@@ -27,7 +29,6 @@ static jbyteArray to_jbyte_array(JNIEnv * env, const std::string & s) {
     return arr;
 }
 
-// Fill extended batch with consecutive explicit positions; request logits only for the final token when needed.
 static bool fill_batch_tokens(
         llama_batch_ext * batch,
         const llama_token * tokens,
@@ -51,11 +52,19 @@ static bool fill_batch_tokens(
 }
 
 extern "C"
+JNIEXPORT void JNICALL
+Java_com_kvt_jarvis_ai_LlamaEngine_nativeCancel(JNIEnv *, jobject) {
+    g_cancel.store(true);
+}
+
+extern "C"
 JNIEXPORT jboolean JNICALL
 Java_com_kvt_jarvis_ai_LlamaEngine_nativeLoad(
         JNIEnv * env, jobject,
         jstring j_path, jint context_size, jint threads) {
+    g_cancel.store(true);
     std::lock_guard<std::mutex> lock(g_mutex);
+    g_cancel.store(false);
     const char * path_chars = env->GetStringUTFChars(j_path, nullptr);
     if (!path_chars) return JNI_FALSE;
     std::string path(path_chars);
@@ -68,7 +77,7 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeLoad(
     }
 
     llama_model_params model_params = llama_model_default_params();
-    model_params.n_gpu_layers = 0; // CPU-first, stable baseline for mobile RAM.
+    model_params.n_gpu_layers = 0;
     g_model = llama_model_load_from_file(path.c_str(), model_params);
     if (!g_model) return JNI_FALSE;
 
@@ -76,8 +85,9 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeLoad(
     ctx_params.n_ctx = static_cast<uint32_t>(std::clamp(context_size, 1024, 4096));
     ctx_params.n_batch = 512;
     ctx_params.n_ubatch = 256;
-    ctx_params.n_threads = std::clamp(threads, 2, 6);
-    ctx_params.n_threads_batch = std::clamp(threads, 2, 6);
+    const int32_t clamped_threads = std::clamp(threads, 2, 6);
+    ctx_params.n_threads = clamped_threads;
+    ctx_params.n_threads_batch = clamped_threads;
     g_ctx = llama_init_from_model(g_model, ctx_params);
     if (!g_ctx) {
         release_model();
@@ -87,12 +97,11 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeLoad(
     return g_vocab ? JNI_TRUE : JNI_FALSE;
 }
 
-// Returns raw UTF-8 bytes so truncated multi-byte Tamil sequences or 4-byte emojis
-// can NEVER trigger Android Debug CheckJNI Modified-UTF-8 SIGABRT crashes!
 extern "C"
 JNIEXPORT jbyteArray JNICALL
 Java_com_kvt_jarvis_ai_LlamaEngine_nativeGenerateBytes(
         JNIEnv * env, jobject, jbyteArray j_prompt_utf8, jint max_tokens) {
+    g_cancel.store(false);
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_model || !g_ctx || !g_vocab) {
         return to_jbyte_array(env, "ERROR: Local model is not loaded.");
@@ -143,10 +152,13 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeGenerateBytes(
         return to_jbyte_array(env, "ERROR: could not allocate llama batch.");
     }
 
-    // Evaluate prompt in safe chunks (<= 256 and <= n_batch) with explicit positions
     const int32_t chunk_size = std::max<int32_t>(1, std::min<int32_t>(256, n_batch));
     llama_pos n_pos = 0;
     for (int32_t offset = 0; offset < actual; offset += chunk_size) {
+        if (g_cancel.load()) {
+            llama_batch_ext_free(batch);
+            return to_jbyte_array(env, "ERROR: Generation stopped.");
+        }
         const int32_t n = std::min(chunk_size, actual - offset);
         const bool is_last_chunk = (offset + n == actual);
         if (!fill_batch_tokens(batch, tokens.data() + offset, n, n_pos, is_last_chunk)) {
@@ -172,14 +184,15 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeGenerateBytes(
 
     llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
     llama_sampler * sampler = llama_sampler_chain_init(sparams);
-    llama_sampler_chain_add(sampler, llama_sampler_init_top_k(20));
+    llama_sampler_chain_add(sampler, llama_sampler_init_top_k(16));
     llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.85f, 1));
-    llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.35f));
+    llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.25f));
     llama_sampler_chain_add(sampler, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
 
     std::string output;
-    const int limit = std::clamp(max_tokens, 16, 384);
+    const int limit = std::clamp(max_tokens, 16, 256);
     for (int i = 0; i < limit; ++i) {
+        if (g_cancel.load()) break;
         if (n_pos >= n_ctx - 2) break;
         const llama_token token = llama_sampler_sample(sampler, g_ctx, -1);
         if (llama_vocab_is_eog(g_vocab, token)) break;
@@ -196,6 +209,12 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeGenerateBytes(
             output.append(piece, static_cast<size_t>(n));
         }
 
+        // Fast Iron Man early-exit: once we have a complete sentence after 20+ tokens on newline, stop cleanly
+        if (i >= 24 && output.find('\n') != std::string::npos &&
+            (output.find('.') != std::string::npos || output.find('!') != std::string::npos || output.find('?') != std::string::npos)) {
+            break;
+        }
+
         llama_token next = token;
         if (!fill_batch_tokens(batch, &next, 1, n_pos, true)) break;
         if (llama_process(g_ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) break;
@@ -204,12 +223,16 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeGenerateBytes(
 
     llama_sampler_free(sampler);
     llama_batch_ext_free(batch);
+    if (output.empty() && g_cancel.load()) {
+        return to_jbyte_array(env, "ERROR: Generation stopped.");
+    }
     return to_jbyte_array(env, output);
 }
 
 extern "C"
 JNIEXPORT void JNICALL
 Java_com_kvt_jarvis_ai_LlamaEngine_nativeUnload(JNIEnv *, jobject) {
+    g_cancel.store(true);
     std::lock_guard<std::mutex> lock(g_mutex);
     release_model();
 }

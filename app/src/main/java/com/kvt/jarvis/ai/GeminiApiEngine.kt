@@ -37,9 +37,9 @@ class GeminiApiEngine(
     private val apiKeyProvider: () -> String,
     private val modelProvider: () -> String,
     private val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
         .build()
 ) : AiEngine {
 
@@ -97,7 +97,7 @@ class GeminiApiEngine(
             previousInteractionId = prevId,
             historyFallback = if (prevId == null) conversation else emptyList(),
             imageJpegBytes = imageJpegBytes,
-            maxOutputTokens = 180
+            maxOutputTokens = 140
         )
 
         val request = Request.Builder()
