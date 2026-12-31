@@ -19,8 +19,8 @@ android {
         applicationId = "com.kvt.jarvis"
         minSdk = 29
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.5.0-model-hub"
+        versionCode = 6
+        versionName = "0.6.0-livekit-skills"
 
         buildConfigField("boolean", "HAS_NATIVE_LLAMA", hasLlamaCppSource.toString())
 
@@ -120,6 +120,9 @@ dependencies {
     // Secure optional Mode B cloud GPU client (HTTPS + WebSocket) & Keystore token storage
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
+
+    // Real-time WebRTC Voice Agent transport via LiveKit
+    implementation("io.livekit:livekit-android:2.23.0")
 
     // EXIF-safe portrait loading
     implementation("androidx.exifinterface:exifinterface:1.3.7")

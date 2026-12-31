@@ -1,7 +1,9 @@
 package com.kvt.jarvis.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
+import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -27,10 +29,13 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.kvt.jarvis.JarvisUiState
 import com.kvt.jarvis.JarvisViewModel
+import com.kvt.jarvis.ai.AiProvider
 import com.kvt.jarvis.avatar.AvatarExpression
 import com.kvt.jarvis.avatar.AvatarGLSurfaceView
 import com.kvt.jarvis.call.UserCameraPiPPreview
 import com.kvt.jarvis.ui.theme.JarvisColors
+import com.kvt.jarvis.voice.LiveKitStatus
+import com.kvt.jarvis.voice.OnDeviceTamilStt
 
 @Composable
 fun VideoCallScreen(
@@ -56,8 +61,31 @@ fun VideoCallScreen(
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) vm.stt.start()
+        if (granted) vm.toggleVoiceListening()
     }
+
+    val systemVoiceLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                .orEmpty()
+            if (spoken.isNotBlank()) vm.onSystemVoiceResult(spoken)
+        }
+    }
+
+    // Automatically open system voice prompt if background SpeechRecognizer is blocked by OEM ROM
+    LaunchedEffect(state.requestSystemVoiceDialog) {
+        if (state.requestSystemVoiceDialog) {
+            vm.consumeSystemVoiceDialogRequest()
+            runCatching { systemVoiceLauncher.launch(OnDeviceTamilStt.createSystemVoiceIntent()) }
+        }
+    }
+
+    val liveKitConnected = state.liveKitState.status == LiveKitStatus.CONNECTED
+    val micActive = state.isListening || (liveKitConnected && state.liveKitState.micEnabled)
 
     Box(
         modifier = Modifier
@@ -76,16 +104,12 @@ fun VideoCallScreen(
             onGpuDetected = vm::onGpuDetected
         )
 
-        // Top HUD gradient + telemetry
+        // Top HUD gradient + clean minimal badge (no model upload clutter!)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(120.dp)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0xCC060E1A), Color.Transparent)
-                    )
-                )
+                .height(110.dp)
+                .background(Brush.verticalGradient(listOf(Color(0xBB060E1A), Color.Transparent)))
         )
 
         Row(
@@ -109,41 +133,34 @@ fun VideoCallScreen(
                         Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(if (state.callActive) JarvisColors.Emerald else JarvisColors.Amber)
+                            .background(
+                                when {
+                                    liveKitConnected -> JarvisColors.Emerald
+                                    state.isListening -> JarvisColors.Coral
+                                    state.callActive -> JarvisColors.Cyan
+                                    else -> JarvisColors.Amber
+                                }
+                            )
                     )
                     Text(
-                        "${state.settings.renderMode.shortLabel} • ${state.syncDiagnostics.currentFps} fps",
+                        when {
+                            liveKitConnected -> "LIVEKIT VOICE • ${state.syncDiagnostics.currentFps} fps"
+                            state.isListening -> "LISTENING… • ${state.syncDiagnostics.currentFps} fps"
+                            else -> "J.A.R.V.I.S • ${state.syncDiagnostics.currentFps} fps"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = JarvisColors.TextPrimary,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Surface(
-                        color = Color(0xAA132640),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Text(
-                            "${state.activeExpression.displayName} • ${state.activeExpression.tamilLabel}",
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = JarvisColors.Cyan
-                        )
-                    }
-                    if (state.syncDiagnostics.audioDurationMs > 0L) {
-                        Surface(
-                            color = Color(0xAA132640),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Text(
-                                "Viseme: ${state.syncDiagnostics.activeViseme.name}",
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = JarvisColors.Violet
-                            )
-                        }
-                    }
+                Surface(color = Color(0xAA132640), shape = RoundedCornerShape(14.dp)) {
+                    Text(
+                        "${state.activeExpression.displayName} • ${state.activeExpression.tamilLabel}",
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisColors.Cyan
+                    )
                 }
             }
 
@@ -161,12 +178,12 @@ fun VideoCallScreen(
                         useFrontCamera = state.useFrontCamera,
                         enableAnalysis = true,
                         onUserContext = vm::onUserVisualContext,
-                        captureSnapshot = state.geminiVisionEnabled && state.aiProvider == com.kvt.jarvis.ai.AiProvider.CLOUD_GEMINI,
+                        captureSnapshot = state.geminiVisionEnabled && state.aiProvider == AiProvider.CLOUD_GEMINI,
                         onSnapshotJpeg = vm::onCameraSnapshot,
                         modifier = Modifier.fillMaxSize()
                     )
                     val detected = state.userVisualContext.faceDetected
-                    val visionBadge = if (state.geminiVisionEnabled && state.aiProvider == com.kvt.jarvis.ai.AiProvider.CLOUD_GEMINI)
+                    val visionBadge = if (state.geminiVisionEnabled && state.aiProvider == AiProvider.CLOUD_GEMINI)
                         " • Vision" else ""
                     Text(
                         (if (detected) "Tracking" else "Searching") + visionBadge,
@@ -193,7 +210,6 @@ fun VideoCallScreen(
             }
         }
 
-        // Loading indicator if MediaPipe is locking 478 landmarks on a newly chosen portrait
         if (state.portraitLoading) {
             Surface(
                 color = Color(0xCC0A182B),
@@ -211,7 +227,7 @@ fun VideoCallScreen(
             }
         }
 
-        // Bottom gradient + caption + quick Tamil test chips + call controls
+        // Bottom controls
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -224,7 +240,29 @@ fun VideoCallScreen(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (state.lastSpokenCaption.isNotBlank()) {
+            if (state.isListening) {
+                Surface(
+                    color = Color(0xCC1B2B44),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            state.statusText,
+                            color = JarvisColors.Emerald,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        LinearProgressIndicator(
+                            progress = { state.micRms.coerceIn(0.05f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = JarvisColors.Emerald
+                        )
+                    }
+                }
+            } else if (state.lastSpokenCaption.isNotBlank()) {
                 Surface(
                     color = Color(0xB30D1B2E),
                     shape = RoundedCornerShape(14.dp),
@@ -241,36 +279,35 @@ fun VideoCallScreen(
                 }
             }
 
-            // Instant live Tamil speech & emotion demo strip (works right away out of the box!)
+            // Instant live Tamil speech & emotion demo strip
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                QuickDemoChip("வணக்கம்! (Smile)") {
+                QuickDemoChip("வணக்கம் சார்!") {
                     vm.speakWithAvatar(
-                        "வணக்கம்! நான் உங்கள் JARVIS. இன்று உங்களுக்கு எப்படி உதவலாம்?",
+                        "வணக்கம் சார்! அனைத்து சிஸ்டம்களும் தயாராக உள்ளன. என்ன உதவி செய்யட்டும்?",
                         AvatarExpression.HAPPY
                     )
                 }
-                QuickDemoChip("ஹாஹா! (Laugh)") {
+                QuickDemoChip("ஹாஹா!") {
                     vm.speakWithAvatar(
-                        "ஹாஹா! அது மிகவும் அருமையான நகைச்சுவை. எனக்கு ரொம்ப பிடித்திருந்தது!",
+                        "ஹாஹா! அது நன்றாக இருந்தது சார்.",
                         AvatarExpression.LAUGHING
                     )
                 }
-                QuickDemoChip("சிந்தனை (Think)") {
+                QuickDemoChip("சிந்தனை") {
                     vm.speakWithAvatar(
-                        "சற்று யோசிக்கிறேன். உங்கள் கேள்விக்கு சிறந்த தமிழ் பதிலை கணக்கிடுகிறேன்.",
+                        "ஒரு நொடி சார், உடனே கணக்கிடுகிறேன்.",
                         AvatarExpression.THINKING
                     )
                 }
-                QuickDemoChip("ஆச்சரியம் (Wow)") {
-                    vm.speakWithAvatar(
-                        "வாவ்! இது மிகவும் அற்புதமாக செயல்படுகிறது!",
-                        AvatarExpression.SURPRISED
-                    )
+                QuickDemoChip(
+                    if (liveKitConnected) "LiveKit ON" else "LiveKit Voice"
+                ) {
+                    vm.toggleLiveKitCall()
                 }
             }
 
@@ -280,7 +317,7 @@ fun VideoCallScreen(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Camera toggle with explicit permission check
+                // Camera toggle
                 CallRoundButton(
                     icon = if (state.settings.enableUserCameraContext && cameraGranted)
                         Icons.Default.Videocam else Icons.Default.VideocamOff,
@@ -305,26 +342,39 @@ fun VideoCallScreen(
                     tint = JarvisColors.TextPrimary
                 ) { vm.toggleCameraFacing() }
 
-                // Primary Talk (Tamil STT -> Gemma 2 -> Synced Avatar)
+                // FIXED Primary Center Mic Button (LiveKit WebRTC / Auto-Fallback Tamil STT / Live RMS Glow)
                 FloatingActionButton(
                     onClick = {
                         val granted = ContextCompat.checkSelfPermission(
                             context, Manifest.permission.RECORD_AUDIO
                         ) == PackageManager.PERMISSION_GRANTED
-                        if (granted) vm.stt.start()
+                        if (granted) vm.toggleVoiceListening()
                         else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     },
-                    containerColor = JarvisColors.Cyan,
+                    containerColor = when {
+                        state.isListening -> JarvisColors.Coral
+                        liveKitConnected && state.liveKitState.micEnabled -> JarvisColors.Emerald
+                        else -> JarvisColors.Cyan
+                    },
                     contentColor = Color(0xFF031420),
                     shape = CircleShape,
-                    modifier = Modifier.size(62.dp)
+                    modifier = Modifier.size(64.dp)
                 ) {
-                    Icon(Icons.Default.Mic, contentDescription = "Speak Tamil", modifier = Modifier.size(28.dp))
+                    Icon(
+                        imageVector = when {
+                            state.isListening -> Icons.Default.Stop
+                            liveKitConnected && !state.liveKitState.micEnabled -> Icons.Default.MicOff
+                            micActive -> Icons.Default.GraphicEq
+                            else -> Icons.Default.Mic
+                        },
+                        contentDescription = if (state.isListening) "Stop listening" else "Speak Tamil",
+                        modifier = Modifier.size(30.dp)
+                    )
                 }
 
-                // Mute / Stop Speech
+                // Stop Speech / Toggle Mesh Overlay
                 CallRoundButton(
-                    icon = if (state.syncDiagnostics.audioDurationMs > 0L) Icons.Default.Stop else Icons.Default.VolumeUp,
+                    icon = if (state.syncDiagnostics.audioDurationMs > 0L) Icons.Default.Stop else Icons.Default.GridOn,
                     label = if (state.syncDiagnostics.audioDurationMs > 0L) "Stop" else "Mesh",
                     bg = JarvisColors.SurfaceElevated,
                     tint = if (state.showDebugMesh) JarvisColors.Emerald else JarvisColors.TextPrimary
@@ -342,9 +392,8 @@ fun VideoCallScreen(
                 ) { vm.toggleCallActive() }
             }
 
-            // Status strip
             Text(
-                text = "${state.statusText} • ${state.portraitStatus}",
+                text = state.statusText,
                 style = MaterialTheme.typography.labelSmall,
                 color = JarvisColors.TextSecondary,
                 maxLines = 1,

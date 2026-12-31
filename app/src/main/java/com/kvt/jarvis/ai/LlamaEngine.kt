@@ -62,6 +62,15 @@ class LlamaEngine : AiEngine {
         conversation: List<Pair<String, String>>,
         memoryFacts: List<String>,
         userMoodHint: String?
+    ): Result<AiReply> = replyWithContext(prompt, conversation, memoryFacts, userMoodHint, "", "")
+
+    suspend fun replyWithContext(
+        prompt: String,
+        conversation: List<Pair<String, String>>,
+        memoryFacts: List<String> = emptyList(),
+        userMoodHint: String? = null,
+        skillInstructions: String = "",
+        webContext: String = ""
     ): Result<AiReply> = withContext(Dispatchers.IO) {
         if (!loaded) {
             return@withContext Result.failure(
@@ -69,7 +78,7 @@ class LlamaEngine : AiEngine {
             )
         }
         try {
-            val raw = generate(prompt, conversation, memoryFacts, userMoodHint)
+            val raw = generate(prompt, conversation, memoryFacts, userMoodHint, skillInstructions, webContext)
             val cleanedTokens = PromptFormatter.cleanOutput(raw)
             val emotion = EmotionContextAnalyzer.analyzeResponse(cleanedTokens)
             val display = EmotionContextAnalyzer.stripEmotionTag(cleanedTokens)
@@ -91,12 +100,14 @@ class LlamaEngine : AiEngine {
         userText: String,
         history: List<Pair<String, String>>,
         memoryFacts: List<String> = emptyList(),
-        userMoodHint: String? = null
+        userMoodHint: String? = null,
+        skillInstructions: String = "",
+        webContext: String = ""
     ): String {
         check(nativeLibLoaded) { "Native llama.cpp library is not built in this APK." }
         check(loaded) { "Local model is not loaded." }
 
-        val systemPrompt = PromptFormatter.buildSystemPrompt(memoryFacts, userMoodHint)
+        val systemPrompt = PromptFormatter.buildSystemPrompt(memoryFacts, userMoodHint, skillInstructions, webContext)
         val prompt = PromptFormatter.format(
             template = activeTemplate,
             systemPrompt = systemPrompt,
@@ -104,7 +115,7 @@ class LlamaEngine : AiEngine {
             userText = userText
         )
 
-        val result = nativeGenerate(prompt, 256)
+        val result = nativeGenerate(prompt, 128)
         if (result.startsWith("ERROR:")) throw IllegalStateException(result)
         return result.trim()
     }

@@ -2,19 +2,21 @@ package com.kvt.jarvis.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,7 +29,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.kvt.jarvis.JarvisUiState
 import com.kvt.jarvis.JarvisViewModel
-import com.kvt.jarvis.ai.AiProvider
 import com.kvt.jarvis.ui.theme.JarvisColors
 
 @Composable
@@ -40,16 +41,14 @@ fun ChatScreen(
     val context = LocalContext.current
     var input by remember { mutableStateOf("") }
 
-    val modelPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) vm.loadGemmaModel(uri)
-    }
-
     val micPerm = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) vm.stt.start()
+        if (granted) vm.toggleVoiceListening()
+    }
+
+    val activeSkills = remember(state.skills) {
+        state.skills.filter { it.enabled && it.quickPrompt.isNotBlank() }
     }
 
     Column(
@@ -57,83 +56,35 @@ fun ChatScreen(
             .fillMaxSize()
             .background(JarvisColors.Background)
     ) {
-        // Header bar supporting both Cloud Gemini API and Offline Local Gemma 2
+        // Ultra-clean top bar — model upload/load status removed as requested!
         Surface(color = JarvisColors.Surface) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        if (state.aiProvider == AiProvider.CLOUD_GEMINI) "JARVIS • Gemini Tamil Chat"
-                        else "JARVIS • Gemma 2 Local Chat",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    val ready = if (state.aiProvider == AiProvider.CLOUD_GEMINI)
-                        state.geminiApiKeyConfigured else state.modelLoaded
-                    Text(
-                        state.modelLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (ready) JarvisColors.Emerald else JarvisColors.Amber
-                    )
-                }
-                if (state.aiProvider == AiProvider.LOCAL_GEMMA) {
-                    TextButton(onClick = { modelPicker.launch(arrayOf("*/*")) }) {
-                        Icon(Icons.Default.AttachFile, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Model")
+                Text(
+                    "J.A.R.V.I.S.",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = JarvisColors.Cyan
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { vm.setOfflineWebAccessEnabled(!state.offlineWebAccessEnabled) }) {
+                        Icon(
+                            Icons.Default.Public,
+                            contentDescription = "Toggle web search access",
+                            tint = if (state.offlineWebAccessEnabled) JarvisColors.Emerald else JarvisColors.TextSecondary
+                        )
                     }
-                } else {
-                    TextButton(onClick = onOpenAiSettings) {
-                        Text(if (state.geminiApiKeyConfigured) "Gemini" else "Add Key")
-                    }
-                }
-                IconButton(onClick = { vm.clearChatHistory() }) {
-                    Icon(Icons.Default.DeleteOutline, contentDescription = "Clear history", tint = JarvisColors.TextSecondary)
-                }
-            }
-        }
-
-        if (state.aiProvider == AiProvider.CLOUD_GEMINI && !state.geminiApiKeyConfigured) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = JarvisColors.SurfaceElevated),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp)
-            ) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        "Add your Google AI Studio Gemini API Key in System → AI Brain to chat in fast, natural Tamil with context-driven avatar emotions.",
-                        color = JarvisColors.Amber,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    OutlinedButton(onClick = onOpenAiSettings) {
-                        Text("Open AI Brain Settings")
-                    }
-                }
-            }
-        } else if (state.aiProvider == AiProvider.LOCAL_GEMMA && !state.modelLoaded) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = JarvisColors.SurfaceElevated),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp)
-            ) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        if (state.nativeLlamaAvailable)
-                            "Download a FREE on-device model (Gemma 3 1B, Gemma 2 2B, Qwen 2.5 Tamil, Llama 3.2, SmolLM2, Phi 3.5) right inside the Models tab!"
-                        else
-                            "Native llama.cpp engine is not compiled in this APK. Switch to Cloud Gemini API or rebuild with llama.cpp.",
-                        color = JarvisColors.Amber,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    OutlinedButton(onClick = onOpenAiSettings) {
-                        Text(if (state.nativeLlamaAvailable) "Open Free Model Hub" else "Switch to Cloud Gemini API")
+                    IconButton(onClick = { vm.clearChatHistory() }) {
+                        Icon(
+                            Icons.Default.DeleteOutline,
+                            contentDescription = "Clear history",
+                            tint = JarvisColors.TextSecondary
+                        )
                     }
                 }
             }
@@ -199,8 +150,8 @@ fun ChatScreen(
             if (state.aiBusy) {
                 item {
                     Text(
-                        "JARVIS யோசிக்கிறது…",
-                        color = JarvisColors.TextSecondary,
+                        "JARVIS பதில் தயார் செய்கிறது…",
+                        color = JarvisColors.Cyan,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(8.dp)
                     )
@@ -209,28 +160,47 @@ fun ChatScreen(
         }
 
         Surface(color = JarvisColors.Surface) {
-            Column(Modifier.padding(10.dp)) {
-                Text(
-                    state.ttsStatus,
-                    color = JarvisColors.TextSecondary,
-                    style = MaterialTheme.typography.labelSmall
-                )
-                Spacer(Modifier.height(4.dp))
+            Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Quick active AI Skill Pack chips
+                if (activeSkills.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        activeSkills.forEach { skill ->
+                            SuggestionChip(
+                                onClick = {
+                                    if (skill.linkedActionId != null) {
+                                        vm.requestAutomationConfirmation(skill.linkedActionId)
+                                    } else {
+                                        input = skill.quickPrompt
+                                    }
+                                },
+                                label = { Text(skill.name, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
+
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = {
                         val granted = ContextCompat.checkSelfPermission(
                             context, Manifest.permission.RECORD_AUDIO
                         ) == PackageManager.PERMISSION_GRANTED
-                        if (granted) vm.stt.start()
+                        if (granted) vm.toggleVoiceListening()
                         else micPerm.launch(Manifest.permission.RECORD_AUDIO)
                     }) {
-                        Icon(Icons.Default.Mic, contentDescription = "Tamil STT", tint = JarvisColors.Cyan)
+                        Icon(
+                            if (state.isListening) Icons.Default.Stop else Icons.Default.Mic,
+                            contentDescription = "Tamil voice input",
+                            tint = if (state.isListening) JarvisColors.Coral else JarvisColors.Cyan
+                        )
                     }
                     OutlinedTextField(
                         value = input,
                         onValueChange = { input = it },
                         modifier = Modifier.weight(1f),
-                        placeholder = { Text("தமிழில் கேள்…") },
+                        placeholder = { Text(if (state.isListening) "கேட்கிறேன்…" else "சொல்லுங்கள் சார்…") },
                         maxLines = 4
                     )
                     IconButton(

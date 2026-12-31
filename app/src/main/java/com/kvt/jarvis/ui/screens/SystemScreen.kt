@@ -30,6 +30,7 @@ import com.kvt.jarvis.JarvisViewModel
 import com.kvt.jarvis.ai.AiProvider
 import com.kvt.jarvis.ai.GeminiApiEngine
 import com.kvt.jarvis.ui.theme.JarvisColors
+import com.kvt.jarvis.voice.LiveKitStatus
 import com.kvt.jarvis.voice.WakeWordService
 
 @Composable
@@ -41,13 +42,16 @@ fun SystemScreen(
     var newFact by remember { mutableStateOf("") }
     var geminiKeyDraft by remember { mutableStateOf("") }
     var geminiModelDraft by remember(state.geminiModel) { mutableStateOf(state.geminiModel) }
+    var liveKitUrlDraft by remember(state.liveKitUrl) { mutableStateOf(state.liveKitUrl) }
+    var liveKitTokenDraft by remember { mutableStateOf("") }
+    var customSkillName by remember { mutableStateOf("") }
+    var customSkillInstr by remember { mutableStateOf("") }
 
     val wakePerm = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { perms ->
         if (perms[Manifest.permission.RECORD_AUDIO] == true) {
-            val intent = Intent(context, WakeWordService::class.java)
-            ContextCompat.startForegroundService(context, intent)
+            ContextCompat.startForegroundService(context, Intent(context, WakeWordService::class.java))
             vm.setWakeWordRunning(true)
         }
     }
@@ -61,15 +65,101 @@ fun SystemScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            "System & AI Brain",
+            "System • LiveKit • Skills",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold
         )
 
-        // 1. AI Brain Selector — Cloud Gemini API + Local Gemma 2
+        // 1. LiveKit Real-Time Voice Agent Card
         Card(colors = CardDefaults.cardColors(containerColor = JarvisColors.Surface), shape = RoundedCornerShape(16.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("AI Brain (Gemini API / Local Gemma 2)", color = JarvisColors.Cyan, fontWeight = FontWeight.Bold)
+                Text("LiveKit Real-Time Voice", color = JarvisColors.Cyan, fontWeight = FontWeight.Bold)
+                Text(
+                    "Connect to a LiveKit Cloud (free tier: 5,000 min/mo) or self-hosted WebRTC voice agent room using wss:// TLS.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = JarvisColors.TextSecondary
+                )
+                OutlinedTextField(
+                    value = liveKitUrlDraft,
+                    onValueChange = { liveKitUrlDraft = it },
+                    label = { Text("LiveKit URL (wss://your-project.livekit.cloud)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = liveKitTokenDraft,
+                    onValueChange = { liveKitTokenDraft = it },
+                    label = {
+                        Text(
+                            if (state.liveKitTokenConfigured) "Room Token (Saved in Keystore — replace)"
+                            else "LiveKit Room Access Token"
+                        )
+                    },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        vm.saveLiveKitConfig(liveKitUrlDraft, liveKitTokenDraft)
+                        if (liveKitTokenDraft.isNotBlank()) liveKitTokenDraft = ""
+                        vm.toggleLiveKitCall()
+                    }) {
+                        val lkStatus = state.liveKitState.status
+                        Text(
+                            if (lkStatus == LiveKitStatus.CONNECTED || lkStatus == LiveKitStatus.CONNECTING)
+                                "Disconnect" else "Save & Connect Voice"
+                        )
+                    }
+                    if (state.liveKitTokenConfigured) {
+                        OutlinedButton(onClick = { vm.clearLiveKitToken() }) {
+                            Text("Clear")
+                        }
+                    }
+                }
+                Text(
+                    "${state.liveKitState.status.name}: ${state.liveKitState.statusMessage}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = when (state.liveKitState.status) {
+                        LiveKitStatus.CONNECTED -> JarvisColors.Emerald
+                        LiveKitStatus.ERROR -> JarvisColors.Amber
+                        else -> JarvisColors.TextSecondary
+                    }
+                )
+            }
+        }
+
+        // 2. AI Brain (Cloud Gemini / Offline Local + Internet Search Toggle)
+        Card(colors = CardDefaults.cardColors(containerColor = JarvisColors.Surface), shape = RoundedCornerShape(16.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("AI Brain (Iron Man Fast Mode Active)", color = JarvisColors.Cyan, fontWeight = FontWeight.Bold)
+                Text(
+                    "Answers tuned for minimal thinking delay (Gemini thinking_level=low, local max 128 tokens + crisp Tamil JARVIS persona).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = JarvisColors.Emerald
+                )
+
+                // Offline Model Internet Access Switch
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Offline Model Internet Access", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Lets Gemma/Qwen/Llama search DuckDuckGo live for news, weather, prices & /web queries (no API key).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = JarvisColors.TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = state.offlineWebAccessEnabled,
+                        onCheckedChange = { vm.setOfflineWebAccessEnabled(it) }
+                    )
+                }
+
+                HorizontalDivider(color = JarvisColors.CardBorder)
 
                 AiProvider.entries.forEach { provider ->
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -79,27 +169,11 @@ fun SystemScreen(
                         )
                         Column {
                             Text(provider.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text(
-                                if (provider == AiProvider.CLOUD_GEMINI)
-                                    "Needs internet + your Google AI Studio API key (no 1.7 GB file)"
-                                else
-                                    "100% offline .gguf via llama.cpp (requires native build)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = JarvisColors.TextSecondary
-                            )
                         }
                     }
                 }
 
                 if (state.aiProvider == AiProvider.CLOUD_GEMINI) {
-                    HorizontalDivider(color = JarvisColors.CardBorder)
-                    Text(
-                        "Get a free/paid API key from https://aistudio.google.com/apikey and restrict it to the Gemini API. " +
-                            "Stored encrypted in Android Keystore on this phone only.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = JarvisColors.TextSecondary
-                    )
-
                     OutlinedTextField(
                         value = geminiKeyDraft,
                         onValueChange = { geminiKeyDraft = it },
@@ -113,8 +187,6 @@ fun SystemScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-
-                    Text("Select Gemini Model", style = MaterialTheme.typography.labelMedium, color = JarvisColors.Cyan)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -137,7 +209,6 @@ fun SystemScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -145,18 +216,10 @@ fun SystemScreen(
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text("Front-Camera Vision Snapshot", style = MaterialTheme.typography.bodySmall)
-                            Text(
-                                "Send a small camera photo with your question when Call Camera is ON",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = JarvisColors.TextSecondary
-                            )
+                            Text("Send small camera frame when Call Camera is ON", style = MaterialTheme.typography.labelSmall, color = JarvisColors.TextSecondary)
                         }
-                        Switch(
-                            checked = state.geminiVisionEnabled,
-                            onCheckedChange = { vm.setGeminiVisionEnabled(it) }
-                        )
+                        Switch(checked = state.geminiVisionEnabled, onCheckedChange = { vm.setGeminiVisionEnabled(it) })
                     }
-
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             enabled = !state.geminiTesting,
@@ -165,34 +228,21 @@ fun SystemScreen(
                                 if (geminiKeyDraft.isNotBlank()) geminiKeyDraft = ""
                             }
                         ) {
-                            if (state.geminiTesting) {
-                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.Black)
-                            } else {
-                                Text("Save & Test Gemini")
-                            }
+                            if (state.geminiTesting) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.Black)
+                            else Text("Save & Test Gemini")
                         }
                         if (state.geminiApiKeyConfigured) {
-                            OutlinedButton(onClick = { vm.clearGeminiApiKey() }) {
-                                Text("Clear Key")
-                            }
+                            OutlinedButton(onClick = { vm.clearGeminiApiKey() }) { Text("Clear Key") }
                         }
                     }
-
                     if (state.geminiTestStatus.isNotBlank()) {
                         Text(
                             state.geminiTestStatus,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (state.geminiTestStatus.startsWith("Connected"))
-                                JarvisColors.Emerald else JarvisColors.Amber
+                            color = if (state.geminiTestStatus.startsWith("Connected")) JarvisColors.Emerald else JarvisColors.Amber
                         )
                     }
                 } else {
-                    HorizontalDivider(color = JarvisColors.CardBorder)
-                    Text(
-                        "Native llama.cpp JNI: ${if (state.nativeLlamaAvailable) "Compiled" else "Pending source checkout"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (state.nativeLlamaAvailable) JarvisColors.Emerald else JarvisColors.Amber
-                    )
                     Text("Context Size: ${state.llmContextSize} tokens • CPU Threads: ${state.llmThreads}", style = MaterialTheme.typography.bodySmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(1536, 2048, 3072).forEach { ctx ->
@@ -207,7 +257,67 @@ fun SystemScreen(
             }
         }
 
-        // 2. Live A/V Sync Telemetry
+        // 3. AI Skill Pack Manager (Built-in + Custom)
+        Card(colors = CardDefaults.cardColors(containerColor = JarvisColors.Surface), shape = RoundedCornerShape(16.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val activeCount = state.skills.count { it.enabled }
+                Text("AI Skill Pack ($activeCount active)", color = JarvisColors.Cyan, fontWeight = FontWeight.Bold)
+                Text(
+                    "Active skills guide both Cloud Gemini and offline llama.cpp models and add quick-action chips to Chat.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = JarvisColors.TextSecondary
+                )
+                state.skills.forEach { skill ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("${skill.name} • ${skill.tamilName}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            Text(skill.description, style = MaterialTheme.typography.labelSmall, color = JarvisColors.TextSecondary)
+                        }
+                        if (!skill.isBuiltIn) {
+                            IconButton(onClick = { vm.deleteCustomSkill(skill.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete skill", tint = JarvisColors.TextSecondary, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        Switch(checked = skill.enabled, onCheckedChange = { vm.toggleSkill(skill.id) })
+                    }
+                }
+
+                HorizontalDivider(color = JarvisColors.CardBorder)
+                Text("Add Custom Skill", style = MaterialTheme.typography.labelMedium, color = JarvisColors.Cyan)
+                OutlinedTextField(
+                    value = customSkillName,
+                    onValueChange = { customSkillName = it },
+                    label = { Text("Skill name (e.g. Exam Coach)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = customSkillInstr,
+                    onValueChange = { customSkillInstr = it },
+                    label = { Text("Instruction (how JARVIS should behave)") },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    enabled = customSkillName.isNotBlank() && customSkillInstr.isNotBlank(),
+                    onClick = {
+                        vm.addCustomSkill(customSkillName, customSkillInstr)
+                        customSkillName = ""
+                        customSkillInstr = ""
+                    }
+                ) {
+                    Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Add Skill")
+                }
+            }
+        }
+
+        // 4. Live A/V Sync Telemetry
         Card(colors = CardDefaults.cardColors(containerColor = JarvisColors.Surface), shape = RoundedCornerShape(16.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("A/V Synchronization Diagnostics", color = JarvisColors.Cyan, fontWeight = FontWeight.Bold)
@@ -215,7 +325,6 @@ fun SystemScreen(
                 Text("Sync Clock: ${d.syncMethod}", style = MaterialTheme.typography.bodySmall)
                 Text("Frame Rate: ${d.currentFps} fps • Active Viseme: ${d.activeViseme.name}", style = MaterialTheme.typography.bodySmall)
                 Text("Audio Pos: ${d.audioPositionMs} / ${d.audioDurationMs} ms • Drift: ${d.estimatedDriftMs} ms", style = MaterialTheme.typography.bodySmall)
-                Text("RMS Energy: ${"%.2f".format(d.rmsEnergy)} • User Offset: ${state.settings.avOffsetMs} ms", style = MaterialTheme.typography.bodySmall)
                 LinearProgressIndicator(
                     progress = { d.rmsEnergy.coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
@@ -224,36 +333,24 @@ fun SystemScreen(
             }
         }
 
-        // 3. Preserved Wake-Word Foreground Service
+        // 5. Wake-Word Foreground Service
         Card(colors = CardDefaults.cardColors(containerColor = JarvisColors.Surface), shape = RoundedCornerShape(16.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Hey JARVIS Wake-Word Service", color = JarvisColors.Cyan, fontWeight = FontWeight.Bold)
-                Text(
-                    "Foreground microphone service with persistent notification. Attach a licensed offline keyword model (e.g., Porcupine .ppn) to activate hands-free wake detection.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = JarvisColors.TextSecondary
-                )
                 Button(onClick = {
                     if (state.wakeWordServiceRunning) {
-                        val stop = Intent(context, WakeWordService::class.java).apply {
-                            action = WakeWordService.ACTION_STOP
-                        }
-                        context.startService(stop)
+                        context.startService(Intent(context, WakeWordService::class.java).apply { action = WakeWordService.ACTION_STOP })
                         vm.setWakeWordRunning(false)
                     } else {
                         val perms = buildList {
                             add(Manifest.permission.RECORD_AUDIO)
                             if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
                         }.toTypedArray()
-                        val audioOk = ContextCompat.checkSelfPermission(
-                            context, Manifest.permission.RECORD_AUDIO
-                        ) == PackageManager.PERMISSION_GRANTED
+                        val audioOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                         if (audioOk) {
                             ContextCompat.startForegroundService(context, Intent(context, WakeWordService::class.java))
                             vm.setWakeWordRunning(true)
-                        } else {
-                            wakePerm.launch(perms)
-                        }
+                        } else wakePerm.launch(perms)
                     }
                 }) {
                     Text(if (state.wakeWordServiceRunning) "Stop Wake-Word Service" else "Start Wake-Word Service")
@@ -261,7 +358,7 @@ fun SystemScreen(
             }
         }
 
-        // 4. Persistent Local SQLite Memory
+        // 6. Local SQLite Memory Store
         Card(colors = CardDefaults.cardColors(containerColor = JarvisColors.Surface), shape = RoundedCornerShape(16.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Local Memory Store (${state.memoryFacts.size} facts)", color = JarvisColors.Cyan, fontWeight = FontWeight.Bold)
@@ -269,23 +366,16 @@ fun SystemScreen(
                     OutlinedTextField(
                         value = newFact,
                         onValueChange = { newFact = it },
-                        label = { Text("Add fact JARVIS should remember") },
+                        label = { Text("Add fact to remember") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(onClick = {
-                        vm.addMemoryFact(newFact)
-                        newFact = ""
-                    }) {
+                    IconButton(onClick = { vm.addMemoryFact(newFact); newFact = "" }) {
                         Icon(Icons.Default.Add, contentDescription = "Save Fact", tint = JarvisColors.Cyan)
                     }
                 }
                 state.memoryFacts.forEach { fact ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("• ${fact.content}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                         IconButton(onClick = { vm.deleteMemoryFact(fact.id) }) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete", tint = JarvisColors.TextSecondary, modifier = Modifier.size(18.dp))
@@ -295,15 +385,10 @@ fun SystemScreen(
             }
         }
 
-        // 5. Safe Confirmed Android Automation
+        // 7. Safe Confirmed Android Automation
         Card(colors = CardDefaults.cardColors(containerColor = JarvisColors.Surface), shape = RoundedCornerShape(16.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Safe Android Automation", color = JarvisColors.Cyan, fontWeight = FontWeight.Bold)
-                Text(
-                    "All actions require explicit confirmation. No banking, payments, or silent calls/messages.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = JarvisColors.TextSecondary
-                )
                 vm.automation.availableActions().forEach { action ->
                     OutlinedButton(
                         onClick = { vm.requestAutomationConfirmation(action.id) },

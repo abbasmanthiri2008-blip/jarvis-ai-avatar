@@ -73,7 +73,9 @@ class GeminiApiEngine(
         conversation: List<Pair<String, String>>,
         memoryFacts: List<String> = emptyList(),
         userMoodHint: String? = null,
-        imageJpegBytes: ByteArray? = null
+        imageJpegBytes: ByteArray? = null,
+        skillInstructions: String = "",
+        webContext: String = ""
     ): Result<AiReply> = withContext(Dispatchers.IO) {
         val apiKey = apiKeyProvider().trim()
         if (apiKey.isEmpty()) {
@@ -86,7 +88,7 @@ class GeminiApiEngine(
             lastInteractionId = null
         }
 
-        val systemInstruction = buildSystemInstruction(memoryFacts, userMoodHint)
+        val systemInstruction = buildSystemInstruction(memoryFacts, userMoodHint, skillInstructions, webContext)
         val prevId = lastInteractionId
         val payload = buildInteractionRequest(
             model = model,
@@ -95,7 +97,7 @@ class GeminiApiEngine(
             previousInteractionId = prevId,
             historyFallback = if (prevId == null) conversation else emptyList(),
             imageJpegBytes = imageJpegBytes,
-            maxOutputTokens = 512
+            maxOutputTokens = 180
         )
 
         val request = Request.Builder()
@@ -213,17 +215,23 @@ class GeminiApiEngine(
 
         fun buildSystemInstruction(
             memoryFacts: List<String>,
-            userMoodHint: String?
+            userMoodHint: String?,
+            skillInstructions: String = "",
+            webContext: String = ""
         ): String = buildString {
             append(
-                "நீ JARVIS என்ற தமிழ் தனிப்பட்ட AI உதவியாளர். " +
-                    "முதன்மையாக இயல்பான தெளிவான தமிழில் சுருக்கமாகப் பதில் சொல் (பேசி காட்டுவதற்கு ஏற்ற 2–4 வாக்கியங்கள்). " +
+                "நீ அயர்ன் மேன் (Iron Man) படத்தில் வரும் J.A.R.V.I.S. போல வேகமான, அமைதியான, புத்திசாலியான தமிழ் தனிப்பட்ட AI உதவியாளர். " +
+                    "பயனரை இயல்பாக 'சார்' என அழை. அதிக நேரம் யோசிக்காமல் நேரடியாக 1–2 கூர்மையான, தெளிவான தமிழ் வாக்கியங்களில் உடனடியாகப் பதில் சொல் " +
+                    "(code அல்லது நீண்ட விளக்கம் கேட்டால் மட்டும் விரிவாகச் சொல்). " +
                     "தேவையான இடங்களில் ஆங்கில technical terms பயன்படுத்தலாம். " +
                     "செய்யாத செயல்களைச் செய்ததாகச் சொல்லாதே. " +
                     "உன் ஒவ்வொரு பதிலின் தொடக்கத்திலும் சூழலுக்கு ஏற்ப ஒரே ஒரு emotion tag மட்டும் சேர்: " +
                     "[EMOTION:NEUTRAL], [EMOTION:HAPPY], [EMOTION:LAUGHING], [EMOTION:SAD], " +
                     "[EMOTION:ANGRY], [EMOTION:SURPRISED], அல்லது [EMOTION:THINKING]."
             )
+            if (skillInstructions.isNotBlank()) {
+                append(skillInstructions)
+            }
             if (memoryFacts.isNotEmpty()) {
                 append("\nபயனர் பற்றிய நினைவக குறிப்புகள்:\n")
                 memoryFacts.takeLast(8).forEach { append("- ").append(it).append("\n") }
@@ -231,11 +239,15 @@ class GeminiApiEngine(
             if (!userMoodHint.isNullOrBlank()) {
                 append("\nபயனர் தற்போதைய முகபாவனை: ").append(userMoodHint)
             }
+            if (webContext.isNotBlank()) {
+                append(webContext)
+            }
         }
 
         /**
          * Builds a modern Interactions API JSON payload (`POST /v1/interactions`).
-         * Deliberately omits deprecated `temperature`, `top_p`, and `top_k` sampling fields.
+         * Uses `thinking_level: "low"` for fast Iron Man JARVIS latency and omits
+         * deprecated `temperature`, `top_p`, and `top_k` sampling fields.
          */
         fun buildInteractionRequest(
             model: String,
@@ -244,7 +256,8 @@ class GeminiApiEngine(
             previousInteractionId: String?,
             historyFallback: List<Pair<String, String>>,
             imageJpegBytes: ByteArray?,
-            maxOutputTokens: Int = 512
+            maxOutputTokens: Int = 180,
+            thinkingLevel: String = "low"
         ): String {
             val fullPrompt = if (previousInteractionId == null && historyFallback.isNotEmpty()) {
                 buildString {
@@ -259,14 +272,15 @@ class GeminiApiEngine(
                 prompt
             }
 
+            val genCfg = JSONObject()
+                .put("max_output_tokens", maxOutputTokens)
+                .put("thinking_level", thinkingLevel)
+
             val root = JSONObject()
                 .put("model", model)
                 .put("system_instruction", systemInstruction)
                 .put("store", true)
-                .put(
-                    "generation_config",
-                    JSONObject().put("max_output_tokens", maxOutputTokens)
-                )
+                .put("generation_config", genCfg)
 
             if (!previousInteractionId.isNullOrBlank()) {
                 root.put("previous_interaction_id", previousInteractionId)

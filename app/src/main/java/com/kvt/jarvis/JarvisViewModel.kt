@@ -12,6 +12,7 @@ import com.kvt.jarvis.ai.LocalModelSpec
 import com.kvt.jarvis.ai.ModelCatalog
 import com.kvt.jarvis.ai.ModelDownloadManager
 import com.kvt.jarvis.ai.ModelDownloadProgress
+import com.kvt.jarvis.ai.WebSearchTool
 import com.kvt.jarvis.automation.AutomationManager
 import com.kvt.jarvis.avatar.AvatarExpression
 import com.kvt.jarvis.avatar.AvatarRenderMode
@@ -30,7 +31,14 @@ import com.kvt.jarvis.avatar.UserVisualContext
 import com.kvt.jarvis.memory.MemoryStore
 import com.kvt.jarvis.memory.StoredFact
 import com.kvt.jarvis.memory.StoredMessage
+import com.kvt.jarvis.skills.AiSkill
+import com.kvt.jarvis.skills.SkillCategory
+import com.kvt.jarvis.skills.SkillPackStore
+import com.kvt.jarvis.skills.SkillPromptComposer
 import com.kvt.jarvis.storage.AvatarSettingsStore
+import com.kvt.jarvis.voice.LiveKitStatus
+import com.kvt.jarvis.voice.LiveKitVoiceManager
+import com.kvt.jarvis.voice.LiveKitVoiceState
 import com.kvt.jarvis.voice.OnDeviceTamilStt
 import com.kvt.jarvis.voice.TamilTts
 import com.kvt.jarvis.voice.TtsVoiceInfo
@@ -42,6 +50,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
 data class JarvisUiState(
     val settings: AvatarSettings = AvatarSettings(),
@@ -51,6 +60,11 @@ data class JarvisUiState(
     val geminiVisionEnabled: Boolean = false,
     val geminiTestStatus: String = "",
     val geminiTesting: Boolean = false,
+    val offlineWebAccessEnabled: Boolean = false,
+    val liveKitUrl: String = "",
+    val liveKitTokenConfigured: Boolean = false,
+    val liveKitState: LiveKitVoiceState = LiveKitVoiceState(),
+    val skills: List<AiSkill> = emptyList(),
     val downloadedModelIds: Set<String> = emptySet(),
     val activeLocalModelId: String? = null,
     val activeDownload: ModelDownloadProgress? = null,
@@ -69,10 +83,13 @@ data class JarvisUiState(
     val hardwareReport: HardwareReport? = null,
     val callActive: Boolean = true,
     val micMuted: Boolean = false,
+    val isListening: Boolean = false,
+    val micRms: Float = 0f,
+    val requestSystemVoiceDialog: Boolean = false,
     val useFrontCamera: Boolean = true,
     val wakeWordServiceRunning: Boolean = false,
     val modelLoaded: Boolean = false,
-    val modelLabel: String = "No model loaded • Open Models",
+    val modelLabel: String = "",
     val nativeLlamaAvailable: Boolean = LlamaEngine.nativeLibLoaded,
     val llmContextSize: Int = 2048,
     val llmThreads: Int = 4,
@@ -89,13 +106,16 @@ data class JarvisUiState(
 class JarvisViewModel(app: Application) : AndroidViewModel(app) {
 
     private val settingsStore = AvatarSettingsStore(app)
+    private val skillStore = SkillPackStore(app)
     val faceTracker = FaceLandmarkerTracker(app)
     val syncEngine = AvatarSyncEngine()
     val automation = AutomationManager(app)
     private val modelManager = ModelDownloadManager(app)
+    private val webSearchTool = WebSearchTool()
     private val memory = MemoryStore(app)
     private val cloudClient = CloudAvatarClient()
     private val llamaEngine = LlamaEngine()
+    private val liveKitManager = LiveKitVoiceManager(app)
     private val geminiEngine = GeminiApiEngine(
         apiKeyProvider = { settingsStore.loadGeminiApiKey() },
         modelProvider = { _state.value.geminiModel }
@@ -110,19 +130,22 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
             val savedModel = settingsStore.loadGeminiModel()
             val keySaved = settingsStore.loadGeminiApiKey().isNotBlank()
             val downloaded = modelManager.downloadedFileIds()
-            val label = buildModelLabel(savedProvider, keySaved, savedModel, false)
             JarvisUiState(
                 settings = settingsStore.loadSettings(),
                 aiProvider = savedProvider,
                 geminiApiKeyConfigured = keySaved,
                 geminiModel = savedModel,
                 geminiVisionEnabled = settingsStore.loadGeminiVisionEnabled(),
+                offlineWebAccessEnabled = settingsStore.loadOfflineWebAccess(),
+                liveKitUrl = settingsStore.loadLiveKitUrl(),
+                liveKitTokenConfigured = settingsStore.loadLiveKitToken().isNotBlank(),
+                skills = skillStore.loadAllSkills(),
                 downloadedModelIds = downloaded,
                 cloudTokenConfigured = settingsStore.loadCloudToken().isNotBlank(),
                 hardwareReport = HardwareCompatibilityChecker.inspect(app),
                 messages = memory.getRecentMessages(),
                 memoryFacts = memory.getFacts(),
-                modelLabel = label
+                modelLabel = buildModelLabel(savedProvider, keySaved, savedModel, false)
             )
         }
     )
@@ -148,19 +171,42 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
         tts.selectVoice(voiceName, rate, pitch)
     }
 
-    val stt = OnDeviceTamilStt(
+    val stt: OnDeviceTamilStt = OnDeviceTamilStt(
         context = app,
         onResult = { recognized ->
-            _state.update { it.copy(statusText = "Captured: $recognized") }
+            _state.update { it.copy(statusText = "Heard: $recognized") }
             sendUserPrompt(recognized, speakReply = true)
         },
         onStatus = { status ->
             _state.update { it.copy(statusText = status) }
+        },
+        onListeningChanged = { active ->
+            _state.update { it.copy(isListening = active) }
+        },
+        onRmsChanged = { rms ->
+            _state.update { it.copy(micRms = rms) }
+        },
+        onNeedsSystemFallback = {
+            _state.update { it.copy(requestSystemVoiceDialog = true) }
         }
     )
 
     init {
         loadActivePortrait()
+        observeLiveKitState()
+    }
+
+    private fun observeLiveKitState() {
+        viewModelScope.launch {
+            liveKitManager.state.collect { lk ->
+                _state.update { it.copy(liveKitState = lk) }
+                // Animate avatar smoothly while remote LiveKit AI voice agent is speaking!
+                if (lk.remoteAgentSpeaking) {
+                    val pulse = TamilPhonemeMapper.buildTimeline("வணக்கம் உங்களுக்கு எப்படி உதவலாம்", 1.0f)
+                    syncEngine.startSpeech(pulse, 1400L)
+                }
+            }
+        }
     }
 
     private fun loadActivePortrait() {
@@ -191,6 +237,143 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * Unified handler for the center Video Call mic button & Chat mic button.
+     * - Stops active TTS first so the mic never gets blocked or hears JARVIS's own output.
+     * - If connected to a LiveKit voice room, toggles the LiveKit WebRTC mic!
+     * - Otherwise toggles the fixed Tamil STT recognizer (with auto fallback & visual state).
+     */
+    fun toggleVoiceListening() {
+        val lk = _state.value.liveKitState
+        if (lk.status == LiveKitStatus.CONNECTED) {
+            liveKitManager.setMicrophoneEnabled(!lk.micEnabled)
+            _state.update {
+                it.copy(
+                    micMuted = lk.micEnabled,
+                    statusText = if (!lk.micEnabled) "LiveKit Mic ON • Speak" else "LiveKit Mic Muted"
+                )
+            }
+            return
+        }
+
+        if (_state.value.isListening || stt.isListening()) {
+            stt.stop()
+        } else {
+            // Stop speaking before opening mic so audio focus is clean
+            tts.stop()
+            syncEngine.stopSpeech()
+            syncEngine.setExpression(AvatarExpression.HAPPY, holdMs = 1200L)
+            stt.start(preferOffline = true)
+        }
+    }
+
+    fun consumeSystemVoiceDialogRequest() {
+        _state.update { it.copy(requestSystemVoiceDialog = false) }
+    }
+
+    fun onSystemVoiceResult(text: String) {
+        val clean = text.trim()
+        if (clean.isNotEmpty()) {
+            _state.update { it.copy(statusText = "Heard: $clean") }
+            sendUserPrompt(clean, speakReply = true)
+        }
+    }
+
+    // ---- LiveKit Voice Agent controls ----
+
+    fun saveLiveKitConfig(url: String, token: String) {
+        val cleanUrl = url.trim()
+        settingsStore.saveLiveKitUrl(cleanUrl)
+        if (token.isNotBlank()) {
+            settingsStore.saveLiveKitToken(token.trim())
+        }
+        _state.update {
+            it.copy(
+                liveKitUrl = cleanUrl,
+                liveKitTokenConfigured = settingsStore.loadLiveKitToken().isNotBlank(),
+                statusText = "LiveKit config saved (token encrypted in Keystore)"
+            )
+        }
+    }
+
+    fun toggleLiveKitCall() {
+        val lk = _state.value.liveKitState
+        if (lk.status == LiveKitStatus.CONNECTED || lk.status == LiveKitStatus.CONNECTING) {
+            liveKitManager.disconnect()
+            _state.update { it.copy(statusText = "LiveKit voice disconnected") }
+        } else {
+            val url = settingsStore.loadLiveKitUrl()
+            val token = settingsStore.loadLiveKitToken()
+            tts.stop()
+            syncEngine.stopSpeech()
+            liveKitManager.connect(url, token, enableMic = true)
+        }
+    }
+
+    fun clearLiveKitToken() {
+        liveKitManager.disconnect()
+        settingsStore.saveLiveKitToken("")
+        _state.update {
+            it.copy(
+                liveKitTokenConfigured = false,
+                statusText = "LiveKit token cleared"
+            )
+        }
+    }
+
+    // ---- AI Skill Pack controls ----
+
+    fun toggleSkill(skillId: String) {
+        _state.update { s ->
+            val updated = s.skills.map { if (it.id == skillId) it.copy(enabled = !it.enabled) else it }
+            skillStore.saveAllSkills(updated)
+            s.copy(skills = updated, statusText = "Skill pack updated")
+        }
+    }
+
+    fun addCustomSkill(name: String, instruction: String, quickPrompt: String = "") {
+        val cleanName = name.trim()
+        val cleanInstr = instruction.trim()
+        if (cleanName.isEmpty() || cleanInstr.isEmpty()) return
+        val skill = AiSkill(
+            id = "custom_${UUID.randomUUID().toString().take(8)}",
+            name = cleanName,
+            tamilName = "தனிப்பயன்",
+            category = SkillCategory.CUSTOM,
+            description = cleanInstr.take(100),
+            systemInstruction = cleanInstr,
+            quickPrompt = quickPrompt.trim(),
+            enabled = true,
+            isBuiltIn = false
+        )
+        _state.update { s ->
+            val updated = s.skills + skill
+            skillStore.saveAllSkills(updated)
+            s.copy(skills = updated, statusText = "Added skill: $cleanName")
+        }
+    }
+
+    fun deleteCustomSkill(skillId: String) {
+        _state.update { s ->
+            val updated = s.skills.filterNot { it.id == skillId && !it.isBuiltIn }
+            skillStore.saveAllSkills(updated)
+            s.copy(skills = updated, statusText = "Custom skill removed")
+        }
+    }
+
+    // ---- Offline Model Internet Search Toggle ----
+
+    fun setOfflineWebAccessEnabled(enabled: Boolean) {
+        settingsStore.saveOfflineWebAccess(enabled)
+        _state.update {
+            it.copy(
+                offlineWebAccessEnabled = enabled,
+                statusText = if (enabled) "Internet search enabled for offline models"
+                else "Strict offline mode — internet search disabled"
+            )
         }
     }
 
@@ -283,9 +466,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setGeminiVisionEnabled(enabled: Boolean) {
         settingsStore.saveGeminiVisionEnabled(enabled)
-        if (!enabled) {
-            latestCameraSnapshotJpeg = null
-        }
+        if (!enabled) latestCameraSnapshotJpeg = null
         _state.update { it.copy(geminiVisionEnabled = enabled) }
     }
 
@@ -308,7 +489,6 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(geminiTesting = true, geminiTestStatus = "Testing $modelToTest…") }
             val result = geminiEngine.testConnection(keyToTest, modelToTest)
             result.onSuccess { msg ->
-                // Save verified key & model automatically
                 if (draftKey.trim().isNotEmpty()) settingsStore.saveGeminiApiKey(draftKey.trim())
                 settingsStore.saveGeminiModel(modelToTest)
                 settingsStore.saveAiProvider(AiProvider.CLOUD_GEMINI)
@@ -405,6 +585,8 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
         val next = !_state.value.callActive
         if (!next) {
             tts.stop()
+            stt.stop()
+            liveKitManager.disconnect()
             syncEngine.stopSpeech()
         }
         _state.update { it.copy(callActive = next) }
@@ -469,8 +651,8 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                         aiProvider = AiProvider.LOCAL_GEMMA,
                         activeLocalModelId = spec.id,
                         modelLoaded = true,
-                        modelLabel = "${spec.name} • Loaded (${cfg.llmContextSize} ctx)",
-                        statusText = "${spec.name} ready • 100% Offline!"
+                        modelLabel = spec.name,
+                        statusText = "${spec.name} ready"
                     )
                 }
             }.onFailure { err ->
@@ -496,7 +678,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                 downloadedModelIds = modelManager.downloadedFileIds(),
                 activeLocalModelId = if (wasActive) null else s.activeLocalModelId,
                 modelLoaded = if (wasActive) false else s.modelLoaded,
-                modelLabel = if (wasActive) "No model loaded • Open Models" else s.modelLabel,
+                modelLabel = if (wasActive) "" else s.modelLabel,
                 statusText = "Deleted ${spec.name}"
             )
         }
@@ -517,7 +699,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     target
                 }
-                _state.update { it.copy(statusText = "Loading Gemma 2 2B Q4…") }
+                _state.update { it.copy(statusText = "Loading GGUF model…") }
                 val cfg = _state.value
                 val res = llamaEngine.load(modelFile.absolutePath, cfg.llmContextSize, cfg.llmThreads)
                 res.onSuccess {
@@ -526,15 +708,15 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                         it.copy(
                             aiProvider = AiProvider.LOCAL_GEMMA,
                             modelLoaded = true,
-                            modelLabel = "Gemma 2 2B Q4 • Loaded (${cfg.llmContextSize} ctx)",
-                            statusText = "Local AI ready • Offline"
+                            modelLabel = "Custom GGUF",
+                            statusText = "Local AI ready"
                         )
                     }
                 }.onFailure { err ->
                     _state.update {
                         it.copy(
                             modelLoaded = false,
-                            modelLabel = "Load unavailable",
+                            modelLabel = "",
                             statusText = err.message ?: "Could not load GGUF model"
                         )
                     }
@@ -570,9 +752,9 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
 
         if (!activeEngineReady) {
             val hint = if (snap.aiProvider == AiProvider.CLOUD_GEMINI) {
-                "Gemini API Key இன்னும் சேர்க்கப்படவில்லை. System → AI Brain பகுதியில் உங்கள் Google AI Studio API Key-ஐ சேர்த்து 'Save & Test' அழுத்துங்கள்!"
+                "Gemini API Key இன்னும் சேர்க்கப்படவில்லை. System → AI Brain பகுதியில் உங்கள் API Key-ஐ சேர்த்து 'Save & Test' அழுத்துங்கள்!"
             } else {
-                "Gemma 2 GGUF மாடல் இன்னும் ஏற்றப்படவில்லை. System → AI Brain-ல் Cloud Gemini API Key சேர்க்கலாம், அல்லது Chat-ல் gemma-2-2b-it-Q4_K_M.gguf கோப்பைத் தேர்ந்தெடுக்கலாம்!"
+                "Models பக்கத்தில் ஒரு free model (எ.கா. Gemma 3 1B அல்லது Qwen 2.5 1.5B) download செய்து Load செய்யுங்கள்!"
             }
             val emo = AvatarExpression.THINKING
             memory.addMessage("JARVIS", hint, emo)
@@ -582,7 +764,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                     aiBusy = false,
                     activeExpression = emo,
                     statusText = if (snap.aiProvider == AiProvider.CLOUD_GEMINI)
-                        "Gemini API key required" else "Gemma 2 model not loaded"
+                        "Gemini key needed (System tab)" else "Select a model in Models tab"
                 )
             }
             if (speakReply) speakWithAvatar(hint, emo)
@@ -595,6 +777,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                 .filter { it[0].role == "நீ" && it[1].role == "JARVIS" }
                 .map { it[0].text to it[1].text }
             val facts = _state.value.memoryFacts.map { it.content }
+            val skillInstructions = SkillPromptComposer.composeInstructions(_state.value.skills)
             val userCtx = _state.value.userVisualContext
             val userMood = if (userCtx.faceDetected) {
                 when {
@@ -605,6 +788,21 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } else null
 
+            // Optional live DuckDuckGo web search for offline local models (or /web prefix)
+            var webContext = ""
+            var searchedWeb = false
+            val allowWeb = _state.value.offlineWebAccessEnabled || prompt.startsWith("/web ", ignoreCase = true)
+            if (allowWeb && WebSearchTool.shouldSearch(prompt)) {
+                _state.update { it.copy(statusText = "Searching live web…") }
+                webSearchTool.search(prompt, maxResults = 3).onSuccess { results ->
+                    if (results.isNotEmpty()) {
+                        webContext = WebSearchTool.formatSnippetsForPrompt(results)
+                        searchedWeb = true
+                    }
+                }
+            }
+
+            val cleanPrompt = WebSearchTool.stripPrefix(prompt)
             val replyRes = when (_state.value.aiProvider) {
                 AiProvider.CLOUD_GEMINI -> {
                     val nowMs = System.nanoTime() / 1_000_000L
@@ -615,26 +813,36 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                     ) latestCameraSnapshotJpeg else null
 
                     geminiEngine.replyWithImage(
-                        prompt = prompt,
+                        prompt = cleanPrompt,
                         conversation = historyPairs,
                         memoryFacts = facts,
                         userMoodHint = userMood,
-                        imageJpegBytes = freshImg
+                        imageJpegBytes = freshImg,
+                        skillInstructions = skillInstructions,
+                        webContext = webContext
                     )
                 }
                 AiProvider.LOCAL_GEMMA -> {
-                    llamaEngine.reply(prompt, historyPairs, facts, userMood)
+                    llamaEngine.replyWithContext(
+                        prompt = cleanPrompt,
+                        conversation = historyPairs,
+                        memoryFacts = facts,
+                        userMoodHint = userMood,
+                        skillInstructions = skillInstructions,
+                        webContext = webContext
+                    )
                 }
             }
 
             replyRes.onSuccess { reply ->
                 memory.addMessage("JARVIS", reply.displayText, reply.emotion)
+                val badge = if (searchedWeb) " • Web" else ""
                 _state.update {
                     it.copy(
                         messages = memory.getRecentMessages(),
                         aiBusy = false,
                         activeExpression = reply.emotion,
-                        statusText = "${it.aiProvider.shortLabel} • Emotion: ${reply.emotion.displayName}"
+                        statusText = "${it.aiProvider.shortLabel}$badge • ${reply.emotion.displayName}"
                     )
                 }
                 if (speakReply) speakWithAvatar(reply.displayText, reply.emotion)
@@ -654,13 +862,6 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /**
-     * Speaks Tamil text with REAL synchronized lip animation:
-     * - Builds Tamil phoneme → viseme timeline
-     * - Synthesizes offline Tamil WAV via `TamilTts.synthesizeToFile()`
-     * - Extracts real PCM RMS envelope and binds the MediaPlayer playback clock
-     * - Falls back cleanly to live visual Tamil phoneme playback if no offline Tamil voice is installed
-     */
     fun speakWithAvatar(text: String, explicitEmotion: AvatarExpression? = null) {
         val clean = EmotionContextAnalyzer.stripEmotionTag(text).trim()
         if (clean.isEmpty()) return
@@ -678,11 +879,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 activeExpression = emotion,
                 lastSpokenCaption = clean,
-                statusText = if (settings.renderMode == AvatarRenderMode.CLOUD_ADVANCED) {
-                    "Mode B ready • Using local preview until cloud GPU session connected"
-                } else {
-                    "Speaking (${emotion.displayName}) • Tamil Lip-Sync"
-                }
+                statusText = "Speaking (${emotion.displayName}) • Tamil Lip-Sync"
             )
         }
 
@@ -699,11 +896,10 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                 },
                 onDone = {
                     syncEngine.stopSpeech()
-                    _state.update { it.copy(statusText = "Ready • Synced playback complete") }
+                    _state.update { it.copy(statusText = "Ready") }
                 }
             )
         } else {
-            // Honest visual phoneme preview when device lacks offline Tamil TTS pack
             syncEngine.startSpeech(
                 timeline = timeline,
                 durationMs = estDurationMs,
@@ -758,6 +954,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
         super.onCleared()
         stt.destroy()
         tts.close()
+        liveKitManager.close()
         faceTracker.close()
         llamaEngine.unload()
         geminiEngine.unload()
@@ -770,13 +967,8 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
             geminiModel: String,
             gemmaLoaded: Boolean
         ): String = when (provider) {
-            AiProvider.CLOUD_GEMINI ->
-                if (geminiKeyReady) "Gemini • $geminiModel (Ready)"
-                else "Gemini • API Key needed"
-            AiProvider.LOCAL_GEMMA ->
-                if (gemmaLoaded) "Gemma 2 2B Q4 • Loaded"
-                else if (LlamaEngine.nativeLibLoaded) "Gemma 2 2B Q4 • Ready to load"
-                else "Gemma 2 JNI • llama.cpp source required"
+            AiProvider.CLOUD_GEMINI -> if (geminiKeyReady) geminiModel else ""
+            AiProvider.LOCAL_GEMMA -> if (gemmaLoaded) "Local Ready" else ""
         }
     }
 }

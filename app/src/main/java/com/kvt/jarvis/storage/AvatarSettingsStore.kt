@@ -120,6 +120,27 @@ class AvatarSettingsStore(context: Context) {
         securePrefs?.edit()?.putString("gemini_api_key", apiKey.trim())?.apply()
     }
 
+    fun loadLiveKitUrl(): String =
+        prefs.getString("livekit_url", "").orEmpty()
+
+    fun saveLiveKitUrl(url: String) {
+        prefs.edit().putString("livekit_url", url.trim()).apply()
+    }
+
+    fun loadLiveKitToken(): String =
+        securePrefs?.getString("livekit_token", "").orEmpty()
+
+    fun saveLiveKitToken(token: String) {
+        securePrefs?.edit()?.putString("livekit_token", token.trim())?.apply()
+    }
+
+    fun loadOfflineWebAccess(): Boolean =
+        prefs.getBoolean("offline_web_access", false)
+
+    fun saveOfflineWebAccess(enabled: Boolean) {
+        prefs.edit().putBoolean("offline_web_access", enabled).apply()
+    }
+
     fun customPortraitFile(): File {
         val dir = File(appContext.filesDir, "avatars").apply { mkdirs() }
         return File(dir, "custom_portrait.jpg")

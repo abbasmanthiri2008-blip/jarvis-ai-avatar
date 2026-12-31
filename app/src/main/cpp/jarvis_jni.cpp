@@ -41,8 +41,8 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeLoad(
 
     llama_context_params ctx_params = llama_context_default_params();
     ctx_params.n_ctx = static_cast<uint32_t>(std::clamp(context_size, 1024, 4096));
-    ctx_params.n_batch = 256;
-    ctx_params.n_ubatch = 128;
+    ctx_params.n_batch = 512;
+    ctx_params.n_ubatch = 256;
     ctx_params.n_threads = std::clamp(threads, 2, 6);
     ctx_params.n_threads_batch = std::clamp(threads, 2, 6);
     g_ctx = llama_init_from_model(g_model, ctx_params);
@@ -95,9 +95,9 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeGenerate(
 
     llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
     llama_sampler * sampler = llama_sampler_chain_init(sparams);
-    llama_sampler_chain_add(sampler, llama_sampler_init_top_k(40));
-    llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.90f, 1));
-    llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.70f));
+    llama_sampler_chain_add(sampler, llama_sampler_init_top_k(20));
+    llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.85f, 1));
+    llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.35f));
     llama_sampler_chain_add(sampler, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
 
     std::string output;
