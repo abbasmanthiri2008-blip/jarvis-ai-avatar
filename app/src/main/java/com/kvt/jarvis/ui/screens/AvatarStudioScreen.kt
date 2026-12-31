@@ -383,6 +383,58 @@ fun AvatarStudioScreen(
                 range = 0.75f..1.3f
             ) { v -> vm.updateSettings { it.copy(speechPitch = v) } }
         }
+
+        // 6. Reference Voice Sample Studio (On-Device Pitch/Rate Matching + Cloud Cloning Hook)
+        val audioPicker = rememberLauncherForActivityResult(
+            ActivityResultContracts.GetContent()
+        ) { uri: Uri? ->
+            if (uri != null) vm.importReferenceVoiceSample(uri)
+        }
+        StudioSectionCard(title = "Reference Voice Sample Studio") {
+            Text(
+                "Give a 6-second voice sample or upload an audio clip. On-device mode analyzes pitch & cadence " +
+                    "to tune your active voice; exact zero-shot voice cloning (timbre) requires a LiveKit voice agent " +
+                    "or Cloud GPU XTTS-v2 / F5-TTS server.",
+                style = MaterialTheme.typography.labelSmall,
+                color = JarvisColors.TextSecondary
+            )
+            Text(
+                state.referenceVoiceStatus,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (state.hasReferenceVoice) JarvisColors.Emerald else JarvisColors.TextPrimary
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    enabled = !state.referenceVoiceRecording,
+                    onClick = { vm.recordReferenceVoiceSample() },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Mic, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (state.referenceVoiceRecording) "Recording 6s…" else "Record 6s")
+                }
+                OutlinedButton(
+                    onClick = { audioPicker.launch("audio/*") },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Upload, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Upload Audio")
+                }
+            }
+            if (state.hasReferenceVoice) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = { vm.playReferenceVoiceSample() }) {
+                        Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Play Sample")
+                    }
+                    OutlinedButton(onClick = { vm.clearReferenceVoiceSample() }) {
+                        Text("Clear")
+                    }
+                }
+            }
+        }
     }
 
     if (showPrivacyDialog) {

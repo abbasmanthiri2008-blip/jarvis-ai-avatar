@@ -182,17 +182,41 @@ fun VideoCallScreen(
                     )
                 }
 
-                Surface(
-                    color = Color(0xBB0D182B),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.border(1.dp, JarvisColors.CardBorder, RoundedCornerShape(14.dp))
-                ) {
-                    Text(
-                        "${state.activeExpression.displayName} • ${state.activeExpression.tamilLabel}",
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = JarvisColors.Cyan
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val hs = state.aiHealthStatus
+                    val hsColor = when (hs) {
+                        com.kvt.jarvis.AiHealthStatus.ONLINE -> JarvisColors.Emerald
+                        com.kvt.jarvis.AiHealthStatus.WORKING -> JarvisColors.Cyan
+                        com.kvt.jarvis.AiHealthStatus.QUEUED -> JarvisColors.Amber
+                        com.kvt.jarvis.AiHealthStatus.SPEAKING -> JarvisColors.Gold
+                        com.kvt.jarvis.AiHealthStatus.OFFLINE -> JarvisColors.Amber
+                        com.kvt.jarvis.AiHealthStatus.ERROR -> JarvisColors.Coral
+                    }
+                    Surface(
+                        color = Color(0xCC0D182B),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.border(1.dp, hsColor.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                    ) {
+                        Text(
+                            hs.shortLabel,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = hsColor,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Surface(
+                        color = Color(0xBB0D182B),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.border(1.dp, JarvisColors.CardBorder, RoundedCornerShape(14.dp))
+                    ) {
+                        Text(
+                            "${state.activeExpression.displayName} • ${state.activeExpression.tamilLabel}",
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = JarvisColors.Cyan
+                        )
+                    }
                 }
             }
 
@@ -401,6 +425,7 @@ fun VideoCallScreen(
                         tint = JarvisColors.TextPrimary
                     ) { vm.toggleCameraFacing() }
 
+                    val callHaptics = androidx.compose.ui.platform.LocalHapticFeedback.current
                     // Center Mic Button with glowing halo ring
                     Box(
                         contentAlignment = Alignment.Center,
@@ -420,6 +445,7 @@ fun VideoCallScreen(
                     ) {
                         FloatingActionButton(
                             onClick = {
+                                callHaptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                                 val granted = try {
                                     ContextCompat.checkSelfPermission(
                                         context, Manifest.permission.RECORD_AUDIO

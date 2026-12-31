@@ -97,7 +97,7 @@ class GeminiApiEngine(
             previousInteractionId = prevId,
             historyFallback = if (prevId == null) conversation else emptyList(),
             imageJpegBytes = imageJpegBytes,
-            maxOutputTokens = 140
+            maxOutputTokens = 120
         )
 
         val request = Request.Builder()

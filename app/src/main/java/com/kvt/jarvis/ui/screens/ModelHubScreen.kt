@@ -28,10 +28,10 @@ import com.kvt.jarvis.ai.ModelCatalog
 import com.kvt.jarvis.ui.theme.JarvisColors
 
 private enum class ModelFilter(val label: String) {
-    ALL("All (10)"),
+    ALL("All"),
     GEMMA("Google Gemma"),
     TAMIL("Best Tamil"),
-    FAST("Light (<1 GB)"),
+    FAST("Light (<1.1 GB)"),
     DOWNLOADED("Downloaded")
 }
 
@@ -112,7 +112,12 @@ fun ModelHubScreen(
                         FilterChip(
                             selected = filter == f,
                             onClick = { filter = f },
-                            label = { Text(f.label, style = MaterialTheme.typography.labelSmall) }
+                            label = {
+                                Text(
+                                    if (f == ModelFilter.ALL) "All (${ModelCatalog.ALL_FREE_MODELS.size})" else f.label,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
                         )
                     }
                 }

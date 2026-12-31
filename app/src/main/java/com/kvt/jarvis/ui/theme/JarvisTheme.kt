@@ -10,28 +10,29 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 object JarvisColors {
-    val Background = Color(0xFF04070F)
-    val Surface = Color(0xFF0A1221)
-    val SurfaceElevated = Color(0xFF101D33)
-    val SurfaceGlass = Color(0xCC0D182B)
-    val CardBorder = Color(0xFF1B3150)
-    val CardBorderGlow = Color(0xFF2B5B8A)
+    val Background = Color(0xFF03060C)
+    val Surface = Color(0xFF0A1220)
+    val SurfaceElevated = Color(0xFF111D33)
+    val SurfaceGlass = Color(0xD90A1324)
+    val CardBorder = Color(0xFF1E3250)
+    val CardBorderGlow = Color(0xFF336CA3)
+    val Gold = Color(0xFFE5C17B)
     val Cyan = Color(0xFF38BDF8)
     val CyanSoft = Color(0xFF0EA5E9)
     val Violet = Color(0xFF818CF8)
     val Emerald = Color(0xFF10B981)
     val Amber = Color(0xFFF59E0B)
     val Coral = Color(0xFFF43F5E)
-    val UserBubble = Color(0xFF113A5E)
-    val TextPrimary = Color(0xFFF1F5F9)
+    val UserBubble = Color(0xFF0F3558)
+    val TextPrimary = Color(0xFFF8FAFC)
     val TextSecondary = Color(0xFF94A3B8)
 }
 
 private val JarvisDarkScheme = darkColorScheme(
     primary = JarvisColors.Cyan,
     onPrimary = Color(0xFF02111D),
-    secondary = JarvisColors.Violet,
-    onSecondary = Color(0xFF0D0A26),
+    secondary = JarvisColors.Gold,
+    onSecondary = Color(0xFF1A1204),
     tertiary = JarvisColors.Emerald,
     background = JarvisColors.Background,
     onBackground = JarvisColors.TextPrimary,
@@ -55,7 +56,7 @@ private val JarvisTypography = Typography(
         fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
         lineHeight = 22.sp,
-        letterSpacing = 0.2.sp,
+        letterSpacing = 0.25.sp,
         color = JarvisColors.TextPrimary
     ),
     titleSmall = TextStyle(

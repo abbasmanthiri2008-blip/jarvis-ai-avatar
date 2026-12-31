@@ -133,6 +133,55 @@ fun SystemScreen(
             }
         }
 
+        // 0A. Live AI Health Check (Working or Not!)
+        val hs = state.aiHealthStatus
+        val hsColor = when (hs) {
+            com.kvt.jarvis.AiHealthStatus.ONLINE -> JarvisColors.Emerald
+            com.kvt.jarvis.AiHealthStatus.WORKING -> JarvisColors.Cyan
+            com.kvt.jarvis.AiHealthStatus.QUEUED -> JarvisColors.Amber
+            com.kvt.jarvis.AiHealthStatus.SPEAKING -> JarvisColors.Gold
+            com.kvt.jarvis.AiHealthStatus.OFFLINE -> JarvisColors.Amber
+            com.kvt.jarvis.AiHealthStatus.ERROR -> JarvisColors.Coral
+        }
+        Card(
+            colors = CardDefaults.cardColors(containerColor = JarvisColors.Surface),
+            shape = RoundedCornerShape(18.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, hsColor.copy(alpha = 0.65f))
+        ) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "AI Status: ${hs.shortLabel}",
+                        color = hsColor,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Button(
+                        enabled = !state.healthCheckRunning,
+                        onClick = { vm.runAiHealthCheck() }
+                    ) {
+                        Text(if (state.healthCheckRunning) "Checking…" else "Run Health Check", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                if (state.healthCheckReport.isNotBlank()) {
+                    Text(
+                        state.healthCheckReport,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisColors.TextPrimary
+                    )
+                } else {
+                    Text(
+                        "Tap 'Run Health Check' to verify AI brain, voice (TTS), mic permission, and internet access.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisColors.TextSecondary
+                    )
+                }
+            }
+        }
+
         // 0. In-App Permission Center (All permissions in one place!)
         Card(
             colors = CardDefaults.cardColors(containerColor = JarvisColors.Surface),

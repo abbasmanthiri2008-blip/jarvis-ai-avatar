@@ -198,6 +198,54 @@ fun ChatScreen(
                         }
                     }
                 }
+                // Always-visible live AI working / online / error indicator bar
+                val hs = state.aiHealthStatus
+                val statusColor = when (hs) {
+                    com.kvt.jarvis.AiHealthStatus.ONLINE -> JarvisColors.Emerald
+                    com.kvt.jarvis.AiHealthStatus.WORKING -> JarvisColors.Cyan
+                    com.kvt.jarvis.AiHealthStatus.QUEUED -> JarvisColors.Amber
+                    com.kvt.jarvis.AiHealthStatus.SPEAKING -> JarvisColors.Gold
+                    com.kvt.jarvis.AiHealthStatus.OFFLINE -> JarvisColors.Amber
+                    com.kvt.jarvis.AiHealthStatus.ERROR -> JarvisColors.Coral
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(statusColor.copy(alpha = 0.09f))
+                        .clickable { if (hs == com.kvt.jarvis.AiHealthStatus.OFFLINE) onOpenAiSettings() else onOpenPermissions() }
+                        .padding(horizontal = 14.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(statusColor))
+                        Text(
+                            when (hs) {
+                                com.kvt.jarvis.AiHealthStatus.ONLINE -> "AI Working • ${state.aiProvider.shortLabel} Ready"
+                                com.kvt.jarvis.AiHealthStatus.WORKING -> "AI Working • Generating (${state.aiElapsedSeconds}s)"
+                                com.kvt.jarvis.AiHealthStatus.QUEUED -> "AI Working • ${state.queuedRequestCount} queued"
+                                com.kvt.jarvis.AiHealthStatus.SPEAKING -> "AI Speaking • ${state.ttsVoiceTier}"
+                                com.kvt.jarvis.AiHealthStatus.OFFLINE -> "No AI Loaded — Tap to choose model or Gemini key"
+                                com.kvt.jarvis.AiHealthStatus.ERROR -> "AI Error — Tap to run Health Check"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusColor,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    val latText = buildString {
+                        if (state.lastLatencyMs > 0L) append("${"%.1f".format(state.lastLatencyMs / 1000.0)}s")
+                        if (state.offlineWebAccessEnabled) {
+                            if (isNotEmpty()) append(" • ")
+                            append("WEB")
+                        }
+                    }
+                    if (latText.isNotBlank()) {
+                        Text(latText, style = MaterialTheme.typography.labelSmall, color = JarvisColors.TextSecondary)
+                    }
+                }
                 HorizontalDivider(color = JarvisColors.CardBorder.copy(alpha = 0.65f))
             }
         }
@@ -434,6 +482,7 @@ fun ChatScreen(
                         }
                     }
 
+                    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
                     Row(
                         verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -441,6 +490,7 @@ fun ChatScreen(
                     ) {
                         IconButton(
                             onClick = {
+                                haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                                 val granted = try {
                                     ContextCompat.checkSelfPermission(
                                         context, Manifest.permission.RECORD_AUDIO

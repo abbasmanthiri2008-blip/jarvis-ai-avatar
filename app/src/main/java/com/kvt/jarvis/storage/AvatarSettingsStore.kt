@@ -135,7 +135,7 @@ class AvatarSettingsStore(context: Context) {
     }
 
     fun loadOfflineWebAccess(): Boolean =
-        prefs.getBoolean("offline_web_access", false)
+        prefs.getBoolean("offline_web_access", true)
 
     fun saveOfflineWebAccess(enabled: Boolean) {
         prefs.edit().putBoolean("offline_web_access", enabled).apply()

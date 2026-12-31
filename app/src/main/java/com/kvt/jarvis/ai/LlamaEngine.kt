@@ -132,7 +132,7 @@ class LlamaEngine : AiEngine {
             userText = userText
         )
 
-        val tokenBudget = if (userText.trim().length <= 14) 64 else 96
+        val tokenBudget = if (userText.trim().length <= 14) 48 else 80
         val rawBytes = nativeGenerateBytes(prompt.toByteArray(Charsets.UTF_8), tokenBudget)
             ?: throw IllegalStateException("ERROR: native generator returned null.")
         val result = String(rawBytes, Charsets.UTF_8)

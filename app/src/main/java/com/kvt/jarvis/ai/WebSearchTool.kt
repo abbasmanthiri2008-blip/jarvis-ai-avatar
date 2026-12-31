@@ -15,16 +15,18 @@ data class WebSearchSnippet(
 )
 
 /**
- * Optional free internet search tool (no API key required) giving offline
- * llama.cpp models live web access when the user explicitly turns on
- * "Offline Model Internet Search".
+ * Free internet search tool (no API key required) giving offline llama.cpp models
+ * live web access when enabled (ON by default, toggleable OFF anytime via globe icon).
  *
- * Queries DuckDuckGo Instant Answer API first and falls back to DuckDuckGo Lite HTML snippets.
+ * Uses a 3-layer fallback chain for maximum reliability:
+ *  1. DuckDuckGo Instant Answer JSON API
+ *  2. DuckDuckGo Lite HTML snippets
+ *  3. Wikipedia REST summary API (English & Tamil)
  */
 class WebSearchTool(
     private val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 ) {
@@ -35,34 +37,59 @@ class WebSearchTool(
 
             try {
                 val encoded = URLEncoder.encode(query, "UTF-8")
-                // 1. DuckDuckGo Instant Answer JSON API
-                val iaUrl = "https://api.duckduckgo.com/?q=$encoded&format=json&no_html=1&skip_disambig=1"
-                val iaReq = Request.Builder()
-                    .url(iaUrl)
-                    .header("User-Agent", "JARVIS-Android/0.6")
-                    .get()
-                    .build()
-
                 val snippets = mutableListOf<WebSearchSnippet>()
-                http.newCall(iaReq).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val body = resp.body?.string().orEmpty()
-                        snippets += parseInstantAnswerJson(body, maxResults)
+
+                // 1. DuckDuckGo Instant Answer JSON API
+                runCatching {
+                    val iaUrl = "https://api.duckduckgo.com/?q=$encoded&format=json&no_html=1&skip_disambig=1"
+                    val iaReq = Request.Builder()
+                        .url(iaUrl)
+                        .header("User-Agent", "JARVIS-Android/1.2")
+                        .get()
+                        .build()
+                    http.newCall(iaReq).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            snippets += parseInstantAnswerJson(resp.body?.string().orEmpty(), maxResults)
+                        }
                     }
                 }
 
-                // 2. Fallback to DuckDuckGo HTML snippets if Instant Answer returned empty
+                // 2. Fallback to DuckDuckGo Lite HTML snippets
                 if (snippets.isEmpty()) {
-                    val htmlUrl = "https://html.duckduckgo.com/html/?q=$encoded"
-                    val htmlReq = Request.Builder()
-                        .url(htmlUrl)
-                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) JARVIS/0.6")
-                        .get()
-                        .build()
-                    http.newCall(htmlReq).execute().use { resp ->
-                        if (resp.isSuccessful) {
-                            val html = resp.body?.string().orEmpty()
-                            snippets += parseLiteHtmlSnippets(html, maxResults)
+                    runCatching {
+                        val htmlUrl = "https://html.duckduckgo.com/html/?q=$encoded"
+                        val htmlReq = Request.Builder()
+                            .url(htmlUrl)
+                            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) JARVIS/1.2")
+                            .get()
+                            .build()
+                        http.newCall(htmlReq).execute().use { resp ->
+                            if (resp.isSuccessful) {
+                                snippets += parseLiteHtmlSnippets(resp.body?.string().orEmpty(), maxResults)
+                            }
+                        }
+                    }
+                }
+
+                // 3. Fallback to Wikipedia REST summary API (Tamil script -> ta.wikipedia, else en.wikipedia)
+                if (snippets.isEmpty()) {
+                    runCatching {
+                        val isTamil = query.any { it in '\u0B80'..'\u0BFF' }
+                        val lang = if (isTamil) "ta" else "en"
+                        val cleanedTopic = cleanTopicForWiki(query)
+                        if (cleanedTopic.isNotBlank()) {
+                            val wikiEncoded = URLEncoder.encode(cleanedTopic.replace(' ', '_'), "UTF-8")
+                            val wikiUrl = "https://$lang.wikipedia.org/api/rest_v1/page/summary/$wikiEncoded"
+                            val wikiReq = Request.Builder()
+                                .url(wikiUrl)
+                                .header("User-Agent", "JARVIS-Android/1.2")
+                                .get()
+                                .build()
+                            http.newCall(wikiReq).execute().use { resp ->
+                                if (resp.isSuccessful) {
+                                    snippets += parseWikipediaSummaryJson(resp.body?.string().orEmpty())
+                                }
+                            }
                         }
                     }
                 }
@@ -77,10 +104,12 @@ class WebSearchTool(
         private val explicitPrefix = Regex("""^/(web|search|net)\s+""", RegexOption.IGNORE_CASE)
 
         private val webIntentKeywords = listOf(
-            "today", "latest", "news", "weather", "temperature", "price", "score",
+            "today", "latest", "news", "weather", "temperature", "price", "rate", "score",
             "live", "current", "now", "update", "search", "google", "internet", "online",
-            "who is", "what is the date", "time in", "2026", "2027", "stock", "gold rate",
-            "இன்று", "செய்தி", "வானிலை", "விலை", "தேடு", "இணையம்", "தற்போது", "யார்", "ஸ்கோர்", "நடப்பு"
+            "who is", "what is", "when is", "where is", "date", "time in", "2026", "2027",
+            "stock", "gold", "petrol", "diesel", "cricket", "match", "movie", "release",
+            "இன்று", "செய்தி", "வானிலை", "விலை", "தேடு", "இணையம்", "தற்போது", "யார்",
+            "என்ன", "ஸ்கோர்", "நடப்பு", "நேரம்", "தேதி", "மேட்ச்", "தங்கம்"
         )
 
         fun stripPrefix(prompt: String): String =
@@ -94,16 +123,40 @@ class WebSearchTool(
             return webIntentKeywords.any { lower.contains(it) }
         }
 
+        private fun cleanTopicForWiki(raw: String): String = raw
+            .replace(Regex("""^(who is|what is|tell me about|about)\s+""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""[?!.,]+$"""), "")
+            .trim()
+            .take(64)
+
         fun formatSnippetsForPrompt(snippets: List<WebSearchSnippet>): String {
             if (snippets.isEmpty()) return ""
             return buildString {
-                append("\nLive web search results (use these facts accurately and cite concisely):\n")
+                append("\nLive web search results (answer concisely using these facts):\n")
                 snippets.forEachIndexed { idx, s ->
-                    append("${idx + 1}. ${s.title}: ${s.snippet}")
+                    append("${idx + 1}. ${s.title}: ${s.snippet.take(220)}")
                     if (s.url.isNotBlank()) append(" (${s.url})")
                     append("\n")
                 }
             }
+        }
+
+        fun parseWikipediaSummaryJson(json: String): List<WebSearchSnippet> = try {
+            val root = JSONObject(json)
+            val extract = root.optString("extract").trim()
+            if (extract.isEmpty()) emptyList()
+            else listOf(
+                WebSearchSnippet(
+                    title = root.optString("title", "Wikipedia").ifBlank { "Wikipedia" },
+                    snippet = extract.take(300),
+                    url = root.optJSONObject("content_urls")
+                        ?.optJSONObject("desktop")
+                        ?.optString("page")
+                        .orEmpty()
+                )
+            )
+        } catch (_: Exception) {
+            emptyList()
         }
 
         fun parseInstantAnswerJson(json: String, maxResults: Int = 3): List<WebSearchSnippet> {
@@ -138,9 +191,7 @@ class WebSearchTool(
                         }
                     }
                 }
-            } catch (_: Exception) {
-                // Ignore malformed response and fall back to HTML parser
-            }
+            } catch (_: Exception) {}
             return results.take(maxResults)
         }
 

@@ -44,7 +44,10 @@ class OnDeviceTamilStt(
 
     fun isListening(): Boolean = listening
 
-    fun start(preferOffline: Boolean = true) {
+    fun start(preferOffline: Boolean = false) {
+        // Immediate UI feedback before posting to SpeechRecognizer binder thread
+        setListening(true)
+        onStatus("Listening… Speak now")
         mainHandler.post {
             try {
                 if (!hasRecordAudioPermission()) {
@@ -228,7 +231,7 @@ class OnDeviceTamilStt(
                         if (recoverableWithStandard) {
                             scheduleAsyncFallback(
                                 expectedSession = currentSession,
-                                delayMs = 180L,
+                                delayMs = 60L,
                                 statusMessage = "Switching to standard Tamil voice recognizer…"
                             )
                             return

@@ -52,6 +52,15 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
+enum class AiHealthStatus(val shortLabel: String) {
+    ONLINE("AI ONLINE"),
+    WORKING("WORKING…"),
+    QUEUED("QUEUED"),
+    SPEAKING("SPEAKING"),
+    OFFLINE("NO AI"),
+    ERROR("AI ERROR")
+}
+
 data class JarvisUiState(
     val settings: AvatarSettings = AvatarSettings(),
     val aiProvider: AiProvider = AiProvider.LOCAL_GEMMA,
@@ -60,7 +69,7 @@ data class JarvisUiState(
     val geminiVisionEnabled: Boolean = false,
     val geminiTestStatus: String = "",
     val geminiTesting: Boolean = false,
-    val offlineWebAccessEnabled: Boolean = false,
+    val offlineWebAccessEnabled: Boolean = true,
     val liveKitUrl: String = "",
     val liveKitTokenConfigured: Boolean = false,
     val liveKitState: LiveKitVoiceState = LiveKitVoiceState(),
@@ -97,6 +106,14 @@ data class JarvisUiState(
     val queuedRequestCount: Int = 0,
     val aiBusy: Boolean = false,
     val aiElapsedSeconds: Int = 0,
+    val lastLatencyMs: Long = 0L,
+    val lastReplyUsedWeb: Boolean = false,
+    val aiErrorActive: Boolean = false,
+    val healthCheckRunning: Boolean = false,
+    val healthCheckReport: String = "",
+    val hasReferenceVoice: Boolean = false,
+    val referenceVoiceRecording: Boolean = false,
+    val referenceVoiceStatus: String = "No reference voice sample saved",
     val statusText: String = "Ready • Local-first Mode A",
     val lastSpokenCaption: String = "",
     val ttsStatus: String = "Checking Tamil voices…",
@@ -106,7 +123,23 @@ data class JarvisUiState(
     val memoryFacts: List<StoredFact> = emptyList(),
     val pendingConfirmationActionId: String? = null,
     val lastCrashLog: String = ""
-)
+) {
+    val aiReady: Boolean
+        get() = when (aiProvider) {
+            AiProvider.CLOUD_GEMINI -> geminiApiKeyConfigured
+            AiProvider.LOCAL_GEMMA -> modelLoaded
+        }
+
+    val aiHealthStatus: AiHealthStatus
+        get() = when {
+            aiBusy && queuedRequestCount > 0 -> AiHealthStatus.QUEUED
+            aiBusy -> AiHealthStatus.WORKING
+            syncDiagnostics.audioDurationMs > 0L -> AiHealthStatus.SPEAKING
+            aiErrorActive -> AiHealthStatus.ERROR
+            aiReady -> AiHealthStatus.ONLINE
+            else -> AiHealthStatus.OFFLINE
+        }
+}
 
 class JarvisViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -121,6 +154,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
     private val cloudClient = CloudAvatarClient()
     private val llamaEngine = LlamaEngine()
     private val liveKitManager = LiveKitVoiceManager(app)
+    private val refVoiceStore = com.kvt.jarvis.voice.ReferenceVoiceStore(app)
     private val geminiEngine = GeminiApiEngine(
         apiKeyProvider = { settingsStore.loadGeminiApiKey() },
         modelProvider = { _state.value.geminiModel }
@@ -211,7 +245,15 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
     init {
         loadActivePortrait()
         observeLiveKitState()
-        _state.update { it.copy(accelerationInfo = llamaEngine.getAccelerationInfo()) }
+        _state.update {
+            val savedRef = refVoiceStore.hasSample()
+            it.copy(
+                accelerationInfo = llamaEngine.getAccelerationInfo(),
+                hasReferenceVoice = savedRef,
+                referenceVoiceStatus = if (savedRef) "Reference voice sample saved • tap Play or Re-record"
+                else "Record 6s or upload audio to match pitch & speaking pace"
+            )
+        }
         viewModelScope.launch {
             inferenceQueue.queuedCount.collect { count ->
                 _state.update { it.copy(queuedRequestCount = count) }
@@ -897,6 +939,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
 
+                    val t0Ns = System.nanoTime()
                     val cleanPrompt = WebSearchTool.stripPrefix(prompt)
                     val replyRes = when (_state.value.aiProvider) {
                         AiProvider.CLOUD_GEMINI -> {
@@ -928,7 +971,8 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                             )
                         }
                     }
-                    replyRes to searchedWeb
+                    val elapsedMs = (System.nanoTime() - t0Ns) / 1_000_000L
+                    Triple(replyRes, searchedWeb, elapsedMs)
                 } finally {
                     timerJob?.cancel()
                     timerJob = null
@@ -937,33 +981,35 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
 
             synchronized(queuedJobs) { queuedJobs.remove(job) }
 
-            qRes.onSuccess { (replyRes, searchedWeb) ->
+            qRes.onSuccess { (replyRes, searchedWeb, elapsedMs) ->
                 replyRes.onSuccess { reply ->
                     val finalText = reply.displayText.trim().ifEmpty {
                         "சரி சார், மீண்டும் ஒருமுறை தெளிவாகச் சொல்லுங்கள்."
                     }
                     memory.addMessage("JARVIS", finalText, reply.emotion)
+                    val secText = "${"%.1f".format(elapsedMs / 1000.0)}s"
                     val badge = if (searchedWeb) " • Web" else ""
                     _state.update {
                         it.copy(
                             messages = memory.getRecentMessages(),
                             activeExpression = reply.emotion,
-                            statusText = "${it.aiProvider.shortLabel}$badge • ${reply.emotion.displayName}"
+                            lastLatencyMs = elapsedMs,
+                            lastReplyUsedWeb = searchedWeb,
+                            aiErrorActive = false,
+                            statusText = "${it.aiProvider.shortLabel}$badge • $secText • ${reply.emotion.displayName}"
                         )
                     }
                     if (speakReply) speakWithAvatar(finalText, reply.emotion)
                 }.onFailure { err ->
-                    val msg = if (err.message?.contains("stopped", ignoreCase = true) == true) {
-                        "நிறுத்தப்பட்டது சார்."
-                    } else {
-                        "பிழை: ${err.message}"
-                    }
+                    val stopped = err.message?.contains("stopped", ignoreCase = true) == true
+                    val msg = if (stopped) "நிறுத்தப்பட்டது சார்." else "பிழை: ${err.message}"
                     memory.addMessage("JARVIS", msg, AvatarExpression.SAD)
                     _state.update {
                         it.copy(
                             messages = memory.getRecentMessages(),
                             activeExpression = AvatarExpression.SAD,
-                            statusText = "Generation failed"
+                            aiErrorActive = !stopped,
+                            statusText = if (stopped) "Generation stopped" else "AI error — check System → Health Check"
                         )
                     }
                     syncEngine.setExpression(AvatarExpression.SAD, holdMs = 3000L)
@@ -1070,8 +1116,169 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun runAiHealthCheck() {
+        viewModelScope.launch {
+            _state.update { it.copy(healthCheckRunning = true, healthCheckReport = "Checking AI brain, voice, mic & web…") }
+            val s = _state.value
+            val lines = mutableListOf<String>()
+
+            // 1. AI Brain check
+            when (s.aiProvider) {
+                AiProvider.CLOUD_GEMINI -> {
+                    val key = settingsStore.loadGeminiApiKey()
+                    if (key.isBlank()) {
+                        lines += "AI Brain: FAIL (No Gemini API key)"
+                    } else {
+                        val t0 = System.nanoTime()
+                        val res = geminiEngine.testConnection(key, s.geminiModel)
+                        val ms = (System.nanoTime() - t0) / 1_000_000L
+                        lines += if (res.isSuccess) "AI Brain: OK (Gemini ${s.geminiModel}, ${ms} ms)"
+                        else "AI Brain: FAIL (${res.exceptionOrNull()?.message?.take(80)})"
+                    }
+                }
+                AiProvider.LOCAL_GEMMA -> {
+                    if (!LlamaEngine.nativeLibLoaded) {
+                        lines += "AI Brain: FAIL (Native llama.cpp missing)"
+                    } else if (!llamaEngine.isModelLoaded) {
+                        lines += "AI Brain: NOT LOADED (Download & Load a model in Models tab)"
+                    } else {
+                        lines += "AI Brain: OK (${s.modelLabel} loaded • ${llamaEngine.getAccelerationInfo()})"
+                    }
+                }
+            }
+
+            // 2. Voice / TTS check
+            lines += "Voice (TTS): ${if (tts.isReady()) "OK (${tts.getVoiceTierLabel()})" else "MISSING (Install Tamil voice)"}"
+
+            // 3. Mic permission check
+            val micOk = runCatching {
+                androidx.core.content.ContextCompat.checkSelfPermission(
+                    getApplication(), android.Manifest.permission.RECORD_AUDIO
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            }.getOrDefault(false)
+            lines += "Microphone: ${if (micOk) "OK (Permission granted)" else "MISSING (Enable in Permissions)"}"
+
+            // 4. Web search check (only when enabled)
+            if (s.offlineWebAccessEnabled) {
+                val webRes = webSearchTool.search("Tamil Nadu", maxResults = 1)
+                lines += "Internet Search: ${if (webRes.isSuccess && webRes.getOrNull()?.isNotEmpty() == true) "OK (Live web reachable)" else "LIMITED (Check network)"}"
+            } else {
+                lines += "Internet Search: OFF (Strict offline mode)"
+            }
+
+            _state.update {
+                it.copy(
+                    healthCheckRunning = false,
+                    aiErrorActive = lines.any { l -> l.contains(": FAIL") },
+                    healthCheckReport = lines.joinToString("\n"),
+                    statusText = "Health check finished"
+                )
+            }
+        }
+    }
+
+    fun recordReferenceVoiceSample() {
+        if (_state.value.referenceVoiceRecording) return
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    referenceVoiceRecording = true,
+                    referenceVoiceStatus = "Recording 6s sample… Speak naturally in your reference voice."
+                )
+            }
+            val res = refVoiceStore.recordWavSample(durationSec = 6)
+            res.onSuccess { file ->
+                val analysis = withContext(Dispatchers.Default) {
+                    com.kvt.jarvis.voice.VoiceSampleAnalyzer.analyzeWav(file)
+                }
+                if (analysis != null) {
+                    updateSettings {
+                        it.copy(
+                            speechPitch = analysis.recommendedTtsPitch,
+                            speechRate = analysis.recommendedSpeechRate
+                        )
+                    }
+                    _state.update {
+                        it.copy(
+                            referenceVoiceRecording = false,
+                            hasReferenceVoice = true,
+                            referenceVoiceStatus = "${analysis.summary}\n(Note: On-device matches pitch & speed. Exact timbre cloning needs LiveKit or a Cloud GPU XTTS/F5-TTS server.)"
+                        )
+                    }
+                } else {
+                    _state.update {
+                        it.copy(
+                            referenceVoiceRecording = false,
+                            hasReferenceVoice = true,
+                            referenceVoiceStatus = "Saved 6s reference sample (could not estimate pitch — try speaking slightly louder)."
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        referenceVoiceRecording = false,
+                        referenceVoiceStatus = "Recording failed: ${err.message ?: "error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun importReferenceVoiceSample(uri: Uri) {
+        viewModelScope.launch {
+            _state.update { it.copy(referenceVoiceStatus = "Importing reference voice sample…") }
+            val res = withContext(Dispatchers.IO) { refVoiceStore.importFromUri(uri) }
+            res.onSuccess { file ->
+                val analysis = withContext(Dispatchers.Default) {
+                    com.kvt.jarvis.voice.VoiceSampleAnalyzer.analyzeWav(file)
+                }
+                if (analysis != null) {
+                    updateSettings {
+                        it.copy(
+                            speechPitch = analysis.recommendedTtsPitch,
+                            speechRate = analysis.recommendedSpeechRate
+                        )
+                    }
+                    _state.update {
+                        it.copy(
+                            hasReferenceVoice = true,
+                            referenceVoiceStatus = "${analysis.summary}\n(Note: Exact neural timbre cloning needs LiveKit or a Cloud GPU XTTS/F5-TTS server.)"
+                        )
+                    }
+                } else {
+                    _state.update {
+                        it.copy(
+                            hasReferenceVoice = true,
+                            referenceVoiceStatus = "Imported audio sample! Note: Automatic pitch matching works on uncompressed .wav; cloud XTTS/F5-TTS uses any format."
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(referenceVoiceStatus = "Import failed: ${err.message}") }
+            }
+        }
+    }
+
+    fun playReferenceVoiceSample() {
+        refVoiceStore.playSample().onFailure { err ->
+            _state.update { it.copy(referenceVoiceStatus = err.message ?: "Could not play sample") }
+        }
+    }
+
+    fun clearReferenceVoiceSample() {
+        refVoiceStore.clearSample()
+        _state.update {
+            it.copy(
+                hasReferenceVoice = false,
+                referenceVoiceStatus = "Reference voice sample cleared"
+            )
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
+        refVoiceStore.stopPlayback()
         stt.destroy()
         tts.close()
         liveKitManager.close()
