@@ -1,0 +1,7 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+python-multipart>=0.0.12
+# Install CUDA-matched PyTorch, MuseTalk, and LivePortrait weights on your GPU host:
+# torch>=2.1.0  (CUDA 12.1)
+# opencv-python-headless
+# diffusers, transformers, accelerate

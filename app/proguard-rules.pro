@@ -1,0 +1,4 @@
+-keep class com.kvt.jarvis.ai.LlamaEngine { *; }
+-keep class com.google.mediapipe.** { *; }
+-keep class okhttp3.** { *; }
+-dontwarn okhttp3.**

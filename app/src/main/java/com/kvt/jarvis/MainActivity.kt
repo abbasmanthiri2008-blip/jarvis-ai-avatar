@@ -1,0 +1,107 @@
+package com.kvt.jarvis
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VideoCall
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.kvt.jarvis.ui.screens.AvatarStudioScreen
+import com.kvt.jarvis.ui.screens.ChatScreen
+import com.kvt.jarvis.ui.screens.SystemScreen
+import com.kvt.jarvis.ui.screens.VideoCallScreen
+import com.kvt.jarvis.ui.theme.JarvisColors
+import com.kvt.jarvis.ui.theme.JarvisTheme
+
+private enum class JarvisTab(val label: String, val icon: ImageVector) {
+    CALL("Avatar Call", Icons.Default.VideoCall),
+    CHAT("Gemma Chat", Icons.Default.Chat),
+    STUDIO("Studio", Icons.Default.AutoFixHigh),
+    SYSTEM("System", Icons.Default.Tune)
+}
+
+class MainActivity : ComponentActivity() {
+    private val viewModel: JarvisViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            JarvisTheme {
+                JarvisAppRoot(viewModel)
+            }
+        }
+    }
+}
+
+@Composable
+private fun JarvisAppRoot(vm: JarvisViewModel) {
+    val state by vm.state.collectAsState()
+    var activeTab by remember { mutableStateOf(JarvisTab.CALL) }
+
+    Scaffold(
+        containerColor = JarvisColors.Background,
+        bottomBar = {
+            NavigationBar(containerColor = JarvisColors.Surface) {
+                JarvisTab.entries.forEach { tab ->
+                    NavigationBarItem(
+                        selected = activeTab == tab,
+                        onClick = { activeTab = tab },
+                        icon = { Icon(tab.icon, contentDescription = tab.label) },
+                        label = { Text(tab.label) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = JarvisColors.Cyan,
+                            selectedTextColor = JarvisColors.Cyan,
+                            indicatorColor = JarvisColors.SurfaceElevated,
+                            unselectedIconColor = JarvisColors.TextSecondary,
+                            unselectedTextColor = JarvisColors.TextSecondary
+                        )
+                    )
+                }
+            }
+        }
+    ) { padding ->
+        Box(Modifier.padding(padding)) {
+            when (activeTab) {
+                JarvisTab.CALL -> VideoCallScreen(
+                    state = state,
+                    vm = vm,
+                    onOpenStudio = { activeTab = JarvisTab.STUDIO }
+                )
+                JarvisTab.CHAT -> ChatScreen(
+                    state = state,
+                    vm = vm,
+                    onJumpToAvatar = { activeTab = JarvisTab.CALL }
+                )
+                JarvisTab.STUDIO -> AvatarStudioScreen(state = state, vm = vm)
+                JarvisTab.SYSTEM -> SystemScreen(state = state, vm = vm)
+            }
+        }
+    }
+
+    // Explicit user confirmation dialog for Android automation actions
+    state.pendingConfirmationActionId?.let { actionId ->
+        val action = vm.automation.availableActions().firstOrNull { it.id == actionId }
+        AlertDialog(
+            onDismissRequest = { vm.dismissAutomationConfirmation() },
+            title = { Text("Confirm Action") },
+            text = {
+                Text("Allow JARVIS to execute: ${action?.title ?: actionId}?\n${action?.tamilSubtitle.orEmpty()}")
+            },
+            confirmButton = {
+                Button(onClick = { vm.confirmAutomationAction() }) { Text("Confirm") }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissAutomationConfirmation() }) { Text("Cancel") }
+            }
+        )
+    }
+}

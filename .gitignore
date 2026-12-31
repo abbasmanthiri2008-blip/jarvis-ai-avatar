@@ -1,0 +1,14 @@
+.gradle/
+.idea/
+build/
+**/build/
+local.properties
+app/src/main/cpp/llama.cpp/
+*.gguf
+*.jks
+*.keystore
+cloud_gpu_server/checkpoints/
+cloud_gpu_server/.env
+__pycache__/
+*.pyc
+*.apk
