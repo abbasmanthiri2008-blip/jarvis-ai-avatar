@@ -15,6 +15,8 @@ class LlamaEngine : AiEngine {
     private external fun nativeLoad(path: String, contextSize: Int, threads: Int): Boolean
     private external fun nativeGenerateBytes(promptUtf8: ByteArray, maxTokens: Int): ByteArray?
     private external fun nativeCancel()
+    private external fun nativeSupportsGpuOffload(): Boolean
+    private external fun nativeAccelerationInfo(): String
     private external fun nativeUnload()
 
     @Volatile private var loaded = false
@@ -26,6 +28,14 @@ class LlamaEngine : AiEngine {
 
     override val isModelLoaded: Boolean
         get() = loaded
+
+    fun supportsGpuOffload(): Boolean = if (nativeLibLoaded) {
+        try { nativeSupportsGpuOffload() } catch (_: Throwable) { false }
+    } else false
+
+    fun getAccelerationInfo(): String = if (nativeLibLoaded) {
+        try { nativeAccelerationInfo() } catch (_: Throwable) { "CPU ARM64 NEON" }
+    } else "Native runtime unavailable"
 
     fun getActiveModelName(): String = activeModelName
 

@@ -159,6 +159,8 @@ fun ChatScreen(
                             Text(
                                 when {
                                     state.isListening -> "Listening…"
+                                    state.aiBusy && state.queuedRequestCount > 0 ->
+                                        "Thinking ${state.aiElapsedSeconds}s • ${state.queuedRequestCount} queued"
                                     state.aiBusy -> "Thinking • ${state.aiElapsedSeconds}s"
                                     else -> "Voice: ${state.ttsVoiceTier}"
                                 },

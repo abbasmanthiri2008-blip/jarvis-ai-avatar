@@ -49,13 +49,14 @@ fun ModelHubScreen(
     }
 
     val totalRamGb = state.hardwareReport?.totalRamGb ?: 0.0
-    val filteredModels = remember(filter, state.downloadedModelIds) {
-        ModelCatalog.ALL_FREE_MODELS.filter { m ->
+    val filteredModels = remember(filter, state.downloadedModelIds, totalRamGb) {
+        val prioritized = ModelCatalog.prioritizeForDevice(totalRamGb)
+        prioritized.filter { m ->
             when (filter) {
                 ModelFilter.ALL -> true
                 ModelFilter.GEMMA -> m.family.contains("Gemma", ignoreCase = true)
                 ModelFilter.TAMIL -> m.tamilRating in setOf("Very Good", "Best Offline")
-                ModelFilter.FAST -> m.sizeBytes < 1_050_000_000L
+                ModelFilter.FAST -> m.isCompactFast
                 ModelFilter.DOWNLOADED -> m.id in state.downloadedModelIds
             }
         }
@@ -80,7 +81,7 @@ fun ModelHubScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                         Text(
                             "On-Device Model Hub",
                             style = MaterialTheme.typography.titleMedium,
@@ -88,7 +89,7 @@ fun ModelHubScreen(
                         )
                         Text(
                             if (state.nativeLlamaAvailable)
-                                "llama.cpp ARM64 engine active • ${"%.1f".format(totalRamGb)} GB RAM"
+                                "${state.accelerationInfo} • ${"%.1f".format(totalRamGb)} GB RAM"
                             else
                                 "Native llama.cpp library missing in this build",
                             style = MaterialTheme.typography.labelSmall,
@@ -247,7 +248,7 @@ private fun ModelCatalogCard(
                     )
                     Text(spec.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Text(
-                        "${spec.family} • ${spec.sizeLabel} • Tamil: ${spec.tamilRating}",
+                        "${spec.family} • ${spec.quantization} • ${spec.sizeLabel} • Tamil: ${spec.tamilRating}",
                         style = MaterialTheme.typography.labelSmall,
                         color = JarvisColors.TextSecondary
                     )

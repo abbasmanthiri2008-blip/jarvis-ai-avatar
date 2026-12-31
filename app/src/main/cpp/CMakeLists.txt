@@ -6,6 +6,11 @@ if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/llama.cpp/CMakeLists.txt")
         "llama.cpp source missing. Clone ggml-org/llama.cpp into app/src/main/cpp/llama.cpp")
 endif()
 
+# Optional Vulkan GPU offload backend for local builds with Shaderc/Vulkan SDK configured.
+# Kept OFF in the default <100 MB GitHub debug APK because ggml-vulkan + static shaderc
+# exceeds GitHub's 100 MB file limit without external artifact hosting.
+option(JARVIS_ENABLE_VULKAN "Enable llama.cpp Vulkan GPU offload backend" OFF)
+
 set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
@@ -15,9 +20,15 @@ set(LLAMA_CURL OFF CACHE BOOL "" FORCE)
 set(LLAMA_OPENSSL OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
-set(GGML_LLAMAFILE OFF CACHE BOOL "" FORCE)
+set(GGML_LLAMAFILE ON CACHE BOOL "" FORCE)
 set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+
+if(JARVIS_ENABLE_VULKAN)
+    set(GGML_VULKAN ON CACHE BOOL "" FORCE)
+else()
+    set(GGML_VULKAN OFF CACHE BOOL "" FORCE)
+endif()
 
 add_subdirectory(llama.cpp)
 

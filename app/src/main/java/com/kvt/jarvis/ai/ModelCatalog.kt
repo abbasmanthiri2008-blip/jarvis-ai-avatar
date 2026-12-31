@@ -20,8 +20,12 @@ data class LocalModelSpec(
     val badge: String,
     val description: String,
     val licenseNote: String,
-    val template: PromptTemplate
+    val template: PromptTemplate,
+    val quantization: String = "Q4_K_M (4-bit)"
 ) {
+    val isCompactFast: Boolean
+        get() = sizeBytes < 1_150_000_000L
+
     val sizeLabel: String
         get() {
             val mb = sizeBytes / (1024.0 * 1024.0)
@@ -186,6 +190,27 @@ object ModelCatalog {
 
     fun findByFileName(fileName: String): LocalModelSpec? =
         ALL_FREE_MODELS.firstOrNull { it.fileName.equals(fileName, ignoreCase = true) }
+
+    /**
+     * Always prioritizes smaller 4-bit quantized models that fit comfortably in device RAM
+     * to avoid severe CPU throttling and memory pressure on mobile devices.
+     */
+    fun prioritizeForDevice(totalRamGb: Double, models: List<LocalModelSpec> = ALL_FREE_MODELS): List<LocalModelSpec> {
+        val ramBudget = if (totalRamGb > 0.0) totalRamGb else 8.0
+        return models.sortedWith(
+            compareBy<LocalModelSpec>(
+                // 1. Models that comfortably fit with headroom for Android OS + Avatar GL
+                { if (it.minRamGb <= ramBudget - 1.0) 0 else if (it.minRamGb <= ramBudget) 1 else 2 },
+                // 2. Compact 4-bit models (<1.15 GB) ahead of heavier 2B-4B weights
+                { if (it.isCompactFast) 0 else 1 },
+                // 3. Smaller file size first (lower bandwidth & thermal load)
+                { it.sizeBytes }
+            )
+        )
+    }
+
+    fun recommendBestForRam(totalRamGb: Double): LocalModelSpec =
+        prioritizeForDevice(totalRamGb).first()
 
     fun inferTemplate(fileName: String): PromptTemplate {
         val lower = fileName.lowercase()

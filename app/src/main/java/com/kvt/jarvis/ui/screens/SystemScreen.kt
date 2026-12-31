@@ -377,9 +377,17 @@ fun SystemScreen(
                         )
                     }
                 } else {
-                    Text("Context Size: ${state.llmContextSize} tokens • CPU Threads: ${state.llmThreads}", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "Runtime: ${state.accelerationInfo}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisColors.Emerald
+                    )
+                    Text(
+                        "Context: ${state.llmContextSize} tokens • Threads: ${state.llmThreads} (anti-throttle cap 2–4) • Sequential queue",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(1536, 2048, 3072).forEach { ctx ->
+                        listOf(1024, 1536, 2048, 3072).forEach { ctx ->
                             FilterChip(
                                 selected = state.llmContextSize == ctx,
                                 onClick = { vm.updateLlmConfig(ctx, state.llmThreads) },

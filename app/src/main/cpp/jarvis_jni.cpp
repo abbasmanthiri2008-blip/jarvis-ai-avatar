@@ -4,6 +4,7 @@
 #include <mutex>
 #include <atomic>
 #include <algorithm>
+#include <unistd.h>
 #include "llama.cpp/include/llama.h"
 
 static llama_model * g_model = nullptr;
@@ -12,11 +13,17 @@ static const llama_vocab * g_vocab = nullptr;
 static std::mutex g_mutex;
 static std::atomic<bool> g_cancel{false};
 static bool g_backend_ready = false;
+static bool g_gpu_active = false;
+static bool g_kv_q8_active = false;
+static int32_t g_active_threads = 0;
 
 static void release_model() {
     if (g_ctx) { llama_free(g_ctx); g_ctx = nullptr; }
     if (g_model) { llama_model_free(g_model); g_model = nullptr; }
     g_vocab = nullptr;
+    g_gpu_active = false;
+    g_kv_q8_active = false;
+    g_active_threads = 0;
 }
 
 static jbyteArray to_jbyte_array(JNIEnv * env, const std::string & s) {
@@ -51,10 +58,80 @@ static bool fill_batch_tokens(
     return true;
 }
 
+// Match official llama.cpp Android guidance: reserve headroom for OS & UI threads
+// to prevent efficiency-core stalls and severe thermal throttling on big.LITTLE SoCs.
+static int32_t compute_safe_threads(jint requested) {
+    const long online = sysconf(_SC_NPROCESSORS_ONLN);
+    const int32_t hw_cap = (online > 2) ? static_cast<int32_t>(std::min<long>(4, online - 2)) : 2;
+    if (requested <= 0) return hw_cap;
+    return std::clamp(static_cast<int32_t>(requested), 2, hw_cap);
+}
+
+static llama_context * init_optimized_context(
+        llama_model * model,
+        uint32_t n_ctx,
+        int32_t n_threads,
+        bool & used_q8_kv) {
+    // 1. Try Flash Attention + quantized Q8_0 KV cache (halves KV RAM & bandwidth)
+    llama_context_params ctx_params = llama_context_default_params();
+    ctx_params.n_ctx = n_ctx;
+    ctx_params.n_batch = 512;
+    ctx_params.n_ubatch = 512;
+    ctx_params.n_threads = n_threads;
+    ctx_params.n_threads_batch = n_threads;
+    ctx_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+    ctx_params.type_k = GGML_TYPE_Q8_0;
+    ctx_params.type_v = GGML_TYPE_Q8_0;
+
+    llama_context * ctx = llama_init_from_model(model, ctx_params);
+    if (ctx) {
+        used_q8_kv = true;
+        return ctx;
+    }
+
+    // 2. Clean fallback for architectures that require default KV precision
+    llama_context_params fallback = llama_context_default_params();
+    fallback.n_ctx = n_ctx;
+    fallback.n_batch = 512;
+    fallback.n_ubatch = 512;
+    fallback.n_threads = n_threads;
+    fallback.n_threads_batch = n_threads;
+    fallback.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+    used_q8_kv = false;
+    return llama_init_from_model(model, fallback);
+}
+
 extern "C"
 JNIEXPORT void JNICALL
 Java_com_kvt_jarvis_ai_LlamaEngine_nativeCancel(JNIEnv *, jobject) {
     g_cancel.store(true);
+}
+
+extern "C"
+JNIEXPORT jboolean JNICALL
+Java_com_kvt_jarvis_ai_LlamaEngine_nativeSupportsGpuOffload(JNIEnv *, jobject) {
+    return llama_supports_gpu_offload() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_com_kvt_jarvis_ai_LlamaEngine_nativeAccelerationInfo(JNIEnv * env, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const bool has_gpu_backend = llama_supports_gpu_offload();
+    std::string info;
+    if (g_model) {
+        info = g_gpu_active ? "GPU Offload Active (all layers)" : "CPU ARM64 NEON + Llamafile";
+        if (!g_gpu_active && !has_gpu_backend) {
+            info += " • GPU backend off in <100MB APK";
+        }
+        info += g_kv_q8_active ? " • KV Q8_0 + FlashAttn" : " • KV F16 + AutoFA";
+        info += " • " + std::to_string(g_active_threads) + "T cap";
+    } else {
+        info = has_gpu_backend
+            ? "GPU Offload Ready (Vulkan backend compiled)"
+            : "CPU ARM64 NEON + Llamafile (GPU off in <100MB APK)";
+    }
+    return env->NewStringUTF(info.c_str());
 }
 
 extern "C"
@@ -76,25 +153,50 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeLoad(
         g_backend_ready = true;
     }
 
+    const bool gpu_available = llama_supports_gpu_offload();
     llama_model_params model_params = llama_model_default_params();
-    model_params.n_gpu_layers = 0;
+    model_params.load_mode = LLAMA_LOAD_MODE_MMAP; // avoids duplicating weights in anonymous RAM
+    model_params.n_gpu_layers = gpu_available ? -1 : 0; // offload all layers when GPU backend is present
+
     g_model = llama_model_load_from_file(path.c_str(), model_params);
+    bool gpu_used = gpu_available && (g_model != nullptr);
+
+    // If GPU layer offload fails on a mobile driver quirk, retry cleanly on CPU
+    if (!g_model && gpu_available) {
+        model_params.n_gpu_layers = 0;
+        g_model = llama_model_load_from_file(path.c_str(), model_params);
+        gpu_used = false;
+    }
     if (!g_model) return JNI_FALSE;
 
-    llama_context_params ctx_params = llama_context_default_params();
-    ctx_params.n_ctx = static_cast<uint32_t>(std::clamp(context_size, 1024, 4096));
-    ctx_params.n_batch = 512;
-    ctx_params.n_ubatch = 256;
-    const int32_t clamped_threads = std::clamp(threads, 2, 6);
-    ctx_params.n_threads = clamped_threads;
-    ctx_params.n_threads_batch = clamped_threads;
-    g_ctx = llama_init_from_model(g_model, ctx_params);
+    const uint32_t n_ctx = static_cast<uint32_t>(std::clamp(context_size, 1024, 4096));
+    const int32_t safe_threads = compute_safe_threads(threads);
+    bool used_q8 = false;
+    g_ctx = init_optimized_context(g_model, n_ctx, safe_threads, used_q8);
+    if (!g_ctx && gpu_used) {
+        // Retry full CPU path if GPU context allocation fails
+        llama_model_free(g_model);
+        model_params.n_gpu_layers = 0;
+        g_model = llama_model_load_from_file(path.c_str(), model_params);
+        gpu_used = false;
+        if (g_model) {
+            g_ctx = init_optimized_context(g_model, n_ctx, safe_threads, used_q8);
+        }
+    }
     if (!g_ctx) {
         release_model();
         return JNI_FALSE;
     }
+
     g_vocab = llama_model_get_vocab(g_model);
-    return g_vocab ? JNI_TRUE : JNI_FALSE;
+    if (!g_vocab) {
+        release_model();
+        return JNI_FALSE;
+    }
+    g_gpu_active = gpu_used;
+    g_kv_q8_active = used_q8;
+    g_active_threads = safe_threads;
+    return JNI_TRUE;
 }
 
 extern "C"
@@ -209,7 +311,6 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeGenerateBytes(
             output.append(piece, static_cast<size_t>(n));
         }
 
-        // Fast Iron Man early-exit: once we have a complete sentence after 20+ tokens on newline, stop cleanly
         if (i >= 24 && output.find('\n') != std::string::npos &&
             (output.find('.') != std::string::npos || output.find('!') != std::string::npos || output.find('?') != std::string::npos)) {
             break;
