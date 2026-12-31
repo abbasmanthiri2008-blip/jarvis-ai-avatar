@@ -19,8 +19,8 @@ android {
         applicationId = "com.kvt.jarvis"
         minSdk = 29
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.7.0-smooth-chat-ime"
+        versionCode = 8
+        versionName = "0.8.0-mic-crash-fix"
 
         buildConfigField("boolean", "HAS_NATIVE_LLAMA", hasLlamaCppSource.toString())
 

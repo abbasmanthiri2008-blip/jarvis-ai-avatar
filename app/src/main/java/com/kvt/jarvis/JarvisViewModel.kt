@@ -100,7 +100,8 @@ data class JarvisUiState(
     val availableVoices: List<TtsVoiceInfo> = emptyList(),
     val messages: List<StoredMessage> = emptyList(),
     val memoryFacts: List<StoredFact> = emptyList(),
-    val pendingConfirmationActionId: String? = null
+    val pendingConfirmationActionId: String? = null,
+    val lastCrashLog: String = ""
 )
 
 class JarvisViewModel(app: Application) : AndroidViewModel(app) {
@@ -145,7 +146,11 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                 hardwareReport = HardwareCompatibilityChecker.inspect(app),
                 messages = memory.getRecentMessages(),
                 memoryFacts = memory.getFacts(),
-                modelLabel = buildModelLabel(savedProvider, keySaved, savedModel, false)
+                modelLabel = buildModelLabel(savedProvider, keySaved, savedModel, false),
+                lastCrashLog = runCatching {
+                    val f = File(app.filesDir, "last_crash.txt")
+                    if (f.exists()) f.readText().take(3500) else ""
+                }.getOrDefault("")
             )
         }
     )
@@ -213,27 +218,39 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _state.update { it.copy(portraitLoading = true, portraitStatus = "Detecting 478 3D facial landmarks…") }
             val result = withContext(Dispatchers.Default) {
-                val (bmp, label) = settingsStore.loadActivePortrait()
-                val detected = faceTracker.detectPortrait(bmp, label)
-                bmp to detected
+                try {
+                    val (bmp, label) = settingsStore.loadActivePortrait()
+                    val detected = faceTracker.detectPortrait(bmp, label)
+                    Result.success(bmp to detected)
+                } catch (e: Throwable) {
+                    Result.failure(e)
+                }
             }
-            val (bmp, detectedResult) = result
-            detectedResult.onSuccess { face ->
-                _state.update {
-                    it.copy(
-                        avatarBitmap = bmp,
-                        detectedFace = face,
-                        portraitLoading = false,
-                        portraitStatus = face.faceConfidenceNote
-                    )
+            result.onSuccess { (bmp, detectedResult) ->
+                detectedResult.onSuccess { face ->
+                    _state.update {
+                        it.copy(
+                            avatarBitmap = bmp,
+                            detectedFace = face,
+                            portraitLoading = false,
+                            portraitStatus = face.faceConfidenceNote
+                        )
+                    }
+                }.onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            avatarBitmap = bmp,
+                            detectedFace = null,
+                            portraitLoading = false,
+                            portraitStatus = "Landmark error: ${err.message}"
+                        )
+                    }
                 }
             }.onFailure { err ->
                 _state.update {
                     it.copy(
-                        avatarBitmap = bmp,
-                        detectedFace = null,
                         portraitLoading = false,
-                        portraitStatus = "Landmark error: ${err.message}"
+                        portraitStatus = "Portrait load error: ${err.message ?: "unknown"}"
                     )
                 }
             }
@@ -247,27 +264,45 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
      * - Otherwise toggles the fixed Tamil STT recognizer (with auto fallback & visual state).
      */
     fun toggleVoiceListening() {
-        val lk = _state.value.liveKitState
-        if (lk.status == LiveKitStatus.CONNECTED) {
-            liveKitManager.setMicrophoneEnabled(!lk.micEnabled)
+        try {
+            val lk = _state.value.liveKitState
+            if (lk.status == LiveKitStatus.CONNECTED) {
+                liveKitManager.setMicrophoneEnabled(!lk.micEnabled)
+                _state.update {
+                    it.copy(
+                        micMuted = lk.micEnabled,
+                        statusText = if (!lk.micEnabled) "LiveKit Mic ON • Speak" else "LiveKit Mic Muted"
+                    )
+                }
+                return
+            }
+
+            if (_state.value.isListening || stt.isListening()) {
+                stt.stop()
+            } else {
+                // Stop speaking before opening mic so audio focus is clean
+                tts.stop()
+                syncEngine.stopSpeech()
+                syncEngine.setExpression(AvatarExpression.HAPPY, holdMs = 1200L)
+                stt.start(preferOffline = true)
+            }
+        } catch (e: Throwable) {
             _state.update {
                 it.copy(
-                    micMuted = lk.micEnabled,
-                    statusText = if (!lk.micEnabled) "LiveKit Mic ON • Speak" else "LiveKit Mic Muted"
+                    isListening = false,
+                    statusText = "Mic error: ${e.message ?: e::class.simpleName}"
                 )
             }
-            return
         }
+    }
 
-        if (_state.value.isListening || stt.isListening()) {
-            stt.stop()
-        } else {
-            // Stop speaking before opening mic so audio focus is clean
-            tts.stop()
-            syncEngine.stopSpeech()
-            syncEngine.setExpression(AvatarExpression.HAPPY, holdMs = 1200L)
-            stt.start(preferOffline = true)
-        }
+    fun reportStatus(message: String) {
+        _state.update { it.copy(statusText = message) }
+    }
+
+    fun clearCrashLog() {
+        runCatching { File(getApplication<Application>().filesDir, "last_crash.txt").delete() }
+        _state.update { it.copy(lastCrashLog = "", statusText = "Crash log cleared") }
     }
 
     fun consumeSystemVoiceDialogRequest() {

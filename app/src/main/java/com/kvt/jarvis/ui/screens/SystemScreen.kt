@@ -51,8 +51,13 @@ fun SystemScreen(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { perms ->
         if (perms[Manifest.permission.RECORD_AUDIO] == true) {
-            ContextCompat.startForegroundService(context, Intent(context, WakeWordService::class.java))
-            vm.setWakeWordRunning(true)
+            runCatching {
+                ContextCompat.startForegroundService(context, Intent(context, WakeWordService::class.java))
+            }.onSuccess {
+                vm.setWakeWordRunning(true)
+            }.onFailure { err ->
+                vm.reportStatus("Wake-word service blocked: ${err.message ?: "OS restriction"}")
+            }
         }
     }
 
@@ -340,7 +345,9 @@ fun SystemScreen(
                 Text("Hey JARVIS Wake-Word Service", color = JarvisColors.Cyan, fontWeight = FontWeight.Bold)
                 Button(onClick = {
                     if (state.wakeWordServiceRunning) {
-                        context.startService(Intent(context, WakeWordService::class.java).apply { action = WakeWordService.ACTION_STOP })
+                        runCatching {
+                            context.startService(Intent(context, WakeWordService::class.java).apply { action = WakeWordService.ACTION_STOP })
+                        }
                         vm.setWakeWordRunning(false)
                     } else {
                         val perms = buildList {
@@ -349,9 +356,16 @@ fun SystemScreen(
                         }.toTypedArray()
                         val audioOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                         if (audioOk) {
-                            ContextCompat.startForegroundService(context, Intent(context, WakeWordService::class.java))
-                            vm.setWakeWordRunning(true)
-                        } else wakePerm.launch(perms)
+                            runCatching {
+                                ContextCompat.startForegroundService(context, Intent(context, WakeWordService::class.java))
+                            }.onSuccess {
+                                vm.setWakeWordRunning(true)
+                            }.onFailure { err ->
+                                vm.reportStatus("Wake-word service blocked: ${err.message ?: "OS restriction"}")
+                            }
+                        } else {
+                            runCatching { wakePerm.launch(perms) }
+                        }
                     }
                 }) {
                     Text(if (state.wakeWordServiceRunning) "Stop Wake-Word Service" else "Start Wake-Word Service")
@@ -399,6 +413,22 @@ fun SystemScreen(
                             Text(action.title, style = MaterialTheme.typography.bodySmall)
                             Text(action.tamilSubtitle, style = MaterialTheme.typography.labelSmall, color = JarvisColors.TextSecondary)
                         }
+                    }
+                }
+            }
+        }
+        // 8. Conditional Last Crash Log card (only shown if a previous crash occurred)
+        if (state.lastCrashLog.isNotBlank()) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF2B1717)), shape = RoundedCornerShape(16.dp)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Last Crash Log (for debugging)", color = JarvisColors.Coral, fontWeight = FontWeight.Bold)
+                    Text(
+                        state.lastCrashLog.take(1500),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = JarvisColors.TextPrimary
+                    )
+                    OutlinedButton(onClick = { vm.clearCrashLog() }) {
+                        Text("Clear Crash Log")
                     }
                 }
             }

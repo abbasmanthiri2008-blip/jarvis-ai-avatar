@@ -17,6 +17,16 @@ static void release_model() {
     g_vocab = nullptr;
 }
 
+static jbyteArray to_jbyte_array(JNIEnv * env, const std::string & s) {
+    const jsize len = static_cast<jsize>(s.size());
+    jbyteArray arr = env->NewByteArray(len);
+    if (!arr) return nullptr;
+    if (len > 0) {
+        env->SetByteArrayRegion(arr, 0, len, reinterpret_cast<const jbyte *>(s.data()));
+    }
+    return arr;
+}
+
 extern "C"
 JNIEXPORT jboolean JNICALL
 Java_com_kvt_jarvis_ai_LlamaEngine_nativeLoad(
@@ -35,7 +45,7 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeLoad(
     }
 
     llama_model_params model_params = llama_model_default_params();
-    model_params.n_gpu_layers = 0; // CPU-first, stable baseline for this phone.
+    model_params.n_gpu_layers = 0; // CPU-first, stable baseline for mobile RAM.
     g_model = llama_model_load_from_file(path.c_str(), model_params);
     if (!g_model) return JNI_FALSE;
 
@@ -54,43 +64,54 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeLoad(
     return g_vocab ? JNI_TRUE : JNI_FALSE;
 }
 
+// Returns raw UTF-8 bytes so truncated multi-byte Tamil sequences or 4-byte emojis
+// can NEVER trigger Android Debug CheckJNI Modified-UTF-8 SIGABRT crashes!
 extern "C"
-JNIEXPORT jstring JNICALL
-Java_com_kvt_jarvis_ai_LlamaEngine_nativeGenerate(
-        JNIEnv * env, jobject, jstring j_prompt, jint max_tokens) {
+JNIEXPORT jbyteArray JNICALL
+Java_com_kvt_jarvis_ai_LlamaEngine_nativeGenerateBytes(
+        JNIEnv * env, jobject, jbyteArray j_prompt_utf8, jint max_tokens) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_model || !g_ctx || !g_vocab) {
-        return env->NewStringUTF("ERROR: Gemma model is not loaded.");
+        return to_jbyte_array(env, "ERROR: Local model is not loaded.");
+    }
+    if (!j_prompt_utf8) {
+        return to_jbyte_array(env, "ERROR: prompt unavailable.");
     }
 
-    const char * prompt_chars = env->GetStringUTFChars(j_prompt, nullptr);
-    if (!prompt_chars) return env->NewStringUTF("ERROR: prompt unavailable.");
-    std::string prompt(prompt_chars);
-    env->ReleaseStringUTFChars(j_prompt, prompt_chars);
+    const jsize p_len = env->GetArrayLength(j_prompt_utf8);
+    if (p_len <= 0) {
+        return to_jbyte_array(env, "ERROR: prompt is empty.");
+    }
+    std::string prompt(static_cast<size_t>(p_len), '\0');
+    env->GetByteArrayRegion(j_prompt_utf8, 0, p_len, reinterpret_cast<jbyte *>(prompt.data()));
 
     llama_memory_clear(llama_get_memory(g_ctx), true);
 
-    // First call obtains required token count (negative on insufficient capacity).
     int32_t token_count = llama_tokenize(
         g_vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
         nullptr, 0, false, true);
     if (token_count >= 0) {
-        return env->NewStringUTF("ERROR: unexpected tokenizer result.");
+        return to_jbyte_array(env, "ERROR: unexpected tokenizer result.");
     }
     token_count = -token_count;
     if (token_count <= 0 || token_count >= static_cast<int32_t>(llama_n_ctx(g_ctx)) - 8) {
-        return env->NewStringUTF("ERROR: prompt too long for the configured context.");
+        return to_jbyte_array(env, "ERROR: prompt too long for the configured context.");
     }
 
     std::vector<llama_token> tokens(static_cast<size_t>(token_count));
     const int32_t actual = llama_tokenize(
         g_vocab, prompt.c_str(), static_cast<int32_t>(prompt.size()),
         tokens.data(), token_count, false, true);
-    if (actual < 0) return env->NewStringUTF("ERROR: tokenization failed.");
+    if (actual <= 0) return to_jbyte_array(env, "ERROR: tokenization failed.");
 
-    llama_batch prompt_batch = llama_batch_get_one(tokens.data(), actual);
-    if (llama_decode(g_ctx, prompt_batch) != 0) {
-        return env->NewStringUTF("ERROR: prompt evaluation failed.");
+    // Chunk prompt decode to stay safely within n_batch (512)
+    constexpr int32_t kChunk = 256;
+    for (int32_t offset = 0; offset < actual; offset += kChunk) {
+        const int32_t n = std::min(kChunk, actual - offset);
+        llama_batch chunk_batch = llama_batch_get_one(tokens.data() + offset, n);
+        if (llama_decode(g_ctx, chunk_batch) != 0) {
+            return to_jbyte_array(env, "ERROR: prompt evaluation failed.");
+        }
     }
 
     llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
@@ -124,7 +145,7 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeGenerate(
     }
 
     llama_sampler_free(sampler);
-    return env->NewStringUTF(output.c_str());
+    return to_jbyte_array(env, output);
 }
 
 extern "C"

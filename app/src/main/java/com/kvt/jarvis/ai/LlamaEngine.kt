@@ -13,7 +13,7 @@ import kotlinx.coroutines.withContext
 class LlamaEngine : AiEngine {
 
     private external fun nativeLoad(path: String, contextSize: Int, threads: Int): Boolean
-    private external fun nativeGenerate(prompt: String, maxTokens: Int): String
+    private external fun nativeGenerateBytes(promptUtf8: ByteArray, maxTokens: Int): ByteArray?
     private external fun nativeUnload()
 
     @Volatile private var loaded = false
@@ -115,7 +115,9 @@ class LlamaEngine : AiEngine {
             userText = userText
         )
 
-        val result = nativeGenerate(prompt, 128)
+        val rawBytes = nativeGenerateBytes(prompt.toByteArray(Charsets.UTF_8), 128)
+            ?: throw IllegalStateException("ERROR: native generator returned null.")
+        val result = String(rawBytes, Charsets.UTF_8)
         if (result.startsWith("ERROR:")) throw IllegalStateException(result)
         return result.trim()
     }

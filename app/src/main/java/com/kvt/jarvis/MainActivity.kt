@@ -50,6 +50,7 @@ class MainActivity : ComponentActivity() {
     private val viewModel: JarvisViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installCrashLogRecorder()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -59,6 +60,21 @@ class MainActivity : ComponentActivity() {
             JarvisTheme {
                 JarvisAppRoot(viewModel)
             }
+        }
+    }
+
+    private fun installCrashLogRecorder() {
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        if (prev?.javaClass?.name?.startsWith("com.kvt.jarvis") == true) return
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                val trace = java.io.StringWriter().also { sw ->
+                    throwable.printStackTrace(java.io.PrintWriter(sw))
+                }.toString()
+                val header = "Time: ${java.util.Date()}\nThread: ${thread.name}\n\n"
+                java.io.File(filesDir, "last_crash.txt").writeText((header + trace).take(6000))
+            } catch (_: Throwable) {}
+            prev?.uncaughtException(thread, throwable)
         }
     }
 }

@@ -52,12 +52,19 @@ fun UserCameraPiPPreview(
     }
 
     DisposableEffect(useFrontCamera, enableAnalysis, captureSnapshot, lifecycleOwner) {
+        var disposed = false
         val future = ProcessCameraProvider.getInstance(context)
         var providerRef: ProcessCameraProvider? = null
         future.addListener({
-            val provider = future.get()
+            if (disposed) return@addListener
+            val provider = try {
+                future.get()
+            } catch (_: Throwable) {
+                return@addListener
+            }
+            if (disposed) return@addListener
             providerRef = provider
-            provider.unbindAll()
+            try { provider.unbindAll() } catch (_: Throwable) {}
 
             val selector = if (useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA
             else CameraSelector.DEFAULT_BACK_CAMERA
@@ -74,54 +81,58 @@ fun UserCameraPiPPreview(
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                     .build()
 
-                analysis.setAnalyzer(executor) { proxy ->
-                    val nowMs = System.nanoTime() / 1_000_000L
-                    if (nowMs - lastAnalyzedMs < 150L) {
-                        proxy.close()
-                        return@setAnalyzer
-                    }
-                    lastAnalyzedMs = nowMs
-                    try {
-                        val rawBmp = proxy.toBitmap()
-                        val rotation = proxy.imageInfo.rotationDegrees
-                        val matrix = Matrix().apply {
-                            if (rotation != 0) postRotate(rotation.toFloat())
-                            if (useFrontCamera) postScale(-1f, 1f)
-                        }
-                        val upright = Bitmap.createBitmap(
-                            rawBmp, 0, 0, rawBmp.width, rawBmp.height, matrix, true
-                        )
-                        val ctx = tracker.detectLiveUser(upright, nowMs)
-                        onUserContext(ctx)
-
-                        // Lightweight JPEG snapshot only when explicitly enabled (max ~1 per second)
-                        if (captureSnapshot && nowMs - lastSnapshotMs >= 1000L) {
-                            lastSnapshotMs = nowMs
-                            val maxEdge = maxOf(upright.width, upright.height).coerceAtLeast(1)
-                            val scale = minOf(1f, 480f / maxEdge.toFloat())
-                            val scaled = if (scale < 0.99f) {
-                                Bitmap.createScaledBitmap(
-                                    upright,
-                                    (upright.width * scale).toInt().coerceAtLeast(1),
-                                    (upright.height * scale).toInt().coerceAtLeast(1),
-                                    true
-                                )
-                            } else upright
-                            val out = ByteArrayOutputStream()
-                            scaled.compress(Bitmap.CompressFormat.JPEG, 72, out)
-                            if (scaled !== upright) scaled.recycle()
-                            onSnapshotJpeg(out.toByteArray())
-                        }
-
-                        if (upright !== rawBmp) upright.recycle()
-                        rawBmp.recycle()
-                    } catch (_: Throwable) {
-                        // Never crash live call preview on single frame hiccup
-                    } finally {
-                        proxy.close()
-                    }
-                }
                 try {
+                    analysis.setAnalyzer(executor) { proxy ->
+                        if (disposed) {
+                            proxy.close()
+                            return@setAnalyzer
+                        }
+                        val nowMs = System.nanoTime() / 1_000_000L
+                        if (nowMs - lastAnalyzedMs < 150L) {
+                            proxy.close()
+                            return@setAnalyzer
+                        }
+                        lastAnalyzedMs = nowMs
+                        try {
+                            val rawBmp = proxy.toBitmap()
+                            val rotation = proxy.imageInfo.rotationDegrees
+                            val matrix = Matrix().apply {
+                                if (rotation != 0) postRotate(rotation.toFloat())
+                                if (useFrontCamera) postScale(-1f, 1f)
+                            }
+                            val upright = Bitmap.createBitmap(
+                                rawBmp, 0, 0, rawBmp.width, rawBmp.height, matrix, true
+                            )
+                            val ctx = tracker.detectLiveUser(upright, nowMs)
+                            onUserContext(ctx)
+
+                            // Lightweight JPEG snapshot only when explicitly enabled (max ~1 per second)
+                            if (captureSnapshot && nowMs - lastSnapshotMs >= 1000L) {
+                                lastSnapshotMs = nowMs
+                                val maxEdge = maxOf(upright.width, upright.height).coerceAtLeast(1)
+                                val scale = minOf(1f, 480f / maxEdge.toFloat())
+                                val scaled = if (scale < 0.99f) {
+                                    Bitmap.createScaledBitmap(
+                                        upright,
+                                        (upright.width * scale).toInt().coerceAtLeast(1),
+                                        (upright.height * scale).toInt().coerceAtLeast(1),
+                                        true
+                                    )
+                                } else upright
+                                val out = ByteArrayOutputStream()
+                                scaled.compress(Bitmap.CompressFormat.JPEG, 72, out)
+                                if (scaled !== upright) scaled.recycle()
+                                onSnapshotJpeg(out.toByteArray())
+                            }
+
+                            if (upright !== rawBmp) upright.recycle()
+                            rawBmp.recycle()
+                        } catch (_: Throwable) {
+                            // Never crash live call preview on single frame hiccup
+                        } finally {
+                            proxy.close()
+                        }
+                    }
                     provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
                 } catch (_: Throwable) {
                     try { provider.bindToLifecycle(lifecycleOwner, selector, preview) } catch (_: Throwable) {}
@@ -134,6 +145,7 @@ fun UserCameraPiPPreview(
         }, ContextCompat.getMainExecutor(context))
 
         onDispose {
+            disposed = true
             try { providerRef?.unbindAll() } catch (_: Throwable) {}
         }
     }

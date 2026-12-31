@@ -49,11 +49,13 @@ fun AvatarGLSurfaceView(
 
     DisposableEffect(lifecycleOwner, glView) {
         val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> glView.onResume()
-                Lifecycle.Event.ON_PAUSE -> glView.onPause()
-                else -> Unit
-            }
+            try {
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> glView.onResume()
+                    Lifecycle.Event.ON_PAUSE -> glView.onPause()
+                    else -> Unit
+                }
+            } catch (_: Throwable) {}
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -64,7 +66,7 @@ fun AvatarGLSurfaceView(
         modifier = modifier,
         update = {
             renderer.setShowDebugMesh(showDebugMesh)
-            if (bitmap != null && faceData != null) {
+            if (bitmap != null && !bitmap.isRecycled && faceData != null) {
                 renderer.setAvatarData(bitmap, faceData)
             }
         }

@@ -80,7 +80,15 @@ fun VideoCallScreen(
     LaunchedEffect(state.requestSystemVoiceDialog) {
         if (state.requestSystemVoiceDialog) {
             vm.consumeSystemVoiceDialogRequest()
-            runCatching { systemVoiceLauncher.launch(OnDeviceTamilStt.createSystemVoiceIntent()) }
+            if (!OnDeviceTamilStt.canLaunchSystemVoice(context)) {
+                vm.reportStatus("No voice recognition app found — install Google app or type in Chat.")
+            } else {
+                runCatching {
+                    systemVoiceLauncher.launch(OnDeviceTamilStt.createSystemVoiceIntent())
+                }.onFailure { err ->
+                    vm.reportStatus("Voice dialog unavailable: ${err.message ?: "error"}")
+                }
+            }
         }
     }
 
@@ -343,14 +351,25 @@ fun VideoCallScreen(
                     tint = JarvisColors.TextPrimary
                 ) { vm.toggleCameraFacing() }
 
-                // FIXED Primary Center Mic Button (LiveKit WebRTC / Auto-Fallback Tamil STT / Live RMS Glow)
+                // Primary Center Mic Button (LiveKit WebRTC / Crash-proof Tamil STT / Live RMS Glow)
                 FloatingActionButton(
                     onClick = {
-                        val granted = ContextCompat.checkSelfPermission(
-                            context, Manifest.permission.RECORD_AUDIO
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (granted) vm.toggleVoiceListening()
-                        else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        val granted = try {
+                            ContextCompat.checkSelfPermission(
+                                context, Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                        } catch (_: Throwable) {
+                            false
+                        }
+                        if (granted) {
+                            vm.toggleVoiceListening()
+                        } else {
+                            runCatching {
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }.onFailure {
+                                vm.reportStatus("Unable to request microphone permission — enable it in Settings.")
+                            }
+                        }
                     },
                     containerColor = when {
                         state.isListening -> JarvisColors.Coral

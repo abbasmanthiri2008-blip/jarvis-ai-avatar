@@ -1,7 +1,9 @@
 package com.kvt.jarvis.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
+import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -13,12 +15,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,11 +29,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.kvt.jarvis.JarvisUiState
 import com.kvt.jarvis.JarvisViewModel
 import com.kvt.jarvis.ui.theme.JarvisColors
+import com.kvt.jarvis.voice.OnDeviceTamilStt
 
 @Composable
 fun ChatScreen(
@@ -44,7 +48,6 @@ fun ChatScreen(
     var input by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
     val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
-
     val imeOpen = imeBottomPx > 0
 
     // Auto-scroll smoothly to the newest message whenever a message arrives or keyboard opens
@@ -59,6 +62,35 @@ fun ChatScreen(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) vm.toggleVoiceListening()
+        else vm.reportStatus("Microphone permission denied — enable it in Settings.")
+    }
+
+    val systemVoiceLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                .orEmpty()
+            if (spoken.isNotBlank()) vm.onSystemVoiceResult(spoken)
+        }
+    }
+
+    // Handle system voice fallback directly on Chat tab too (no need to switch back to Call tab!)
+    LaunchedEffect(state.requestSystemVoiceDialog) {
+        if (state.requestSystemVoiceDialog) {
+            vm.consumeSystemVoiceDialogRequest()
+            if (!OnDeviceTamilStt.canLaunchSystemVoice(context)) {
+                vm.reportStatus("No voice recognition app found — install Google app or type below.")
+            } else {
+                runCatching {
+                    systemVoiceLauncher.launch(OnDeviceTamilStt.createSystemVoiceIntent())
+                }.onFailure { err ->
+                    vm.reportStatus("Voice dialog unavailable: ${err.message ?: "error"}")
+                }
+            }
+        }
     }
 
     val activeSkills = remember(state.skills) {
@@ -151,7 +183,7 @@ fun ChatScreen(
                                         modifier = Modifier.size(20.dp)
                                     ) {
                                         Icon(
-                                            Icons.Default.VolumeUp,
+                                            Icons.AutoMirrored.Filled.VolumeUp,
                                             contentDescription = "Speak on Avatar",
                                             tint = JarvisColors.Cyan,
                                             modifier = Modifier.size(16.dp)
@@ -187,6 +219,23 @@ fun ChatScreen(
                 Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                if (state.isListening) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            state.statusText,
+                            color = JarvisColors.Emerald,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        LinearProgressIndicator(
+                            progress = { state.micRms.coerceIn(0.05f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = JarvisColors.Emerald
+                        )
+                    }
+                }
+
                 if (activeSkills.isNotEmpty() && !imeOpen) {
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -212,11 +261,22 @@ fun ChatScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     IconButton(onClick = {
-                        val granted = ContextCompat.checkSelfPermission(
-                            context, Manifest.permission.RECORD_AUDIO
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (granted) vm.toggleVoiceListening()
-                        else micPerm.launch(Manifest.permission.RECORD_AUDIO)
+                        val granted = try {
+                            ContextCompat.checkSelfPermission(
+                                context, Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                        } catch (_: Throwable) {
+                            false
+                        }
+                        if (granted) {
+                            vm.toggleVoiceListening()
+                        } else {
+                            runCatching {
+                                micPerm.launch(Manifest.permission.RECORD_AUDIO)
+                            }.onFailure {
+                                vm.reportStatus("Unable to request microphone permission — enable it in Settings.")
+                            }
+                        }
                     }) {
                         Icon(
                             if (state.isListening) Icons.Default.Stop else Icons.Default.Mic,
@@ -250,7 +310,7 @@ fun ChatScreen(
                         }
                     ) {
                         Icon(
-                            Icons.Default.Send,
+                            Icons.AutoMirrored.Filled.Send,
                             contentDescription = "Send",
                             tint = if (input.isNotBlank() && !state.aiBusy) JarvisColors.Cyan else JarvisColors.TextSecondary
                         )

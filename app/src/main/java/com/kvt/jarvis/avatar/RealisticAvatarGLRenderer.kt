@@ -32,6 +32,8 @@ class RealisticAvatarGLRenderer(
 
     @Volatile private var pendingBitmap: Bitmap? = null
     @Volatile private var pendingFaceData: DetectedFaceData? = null
+    @Volatile private var uploadedBitmap: Bitmap? = null
+    @Volatile private var uploadedFaceData: DetectedFaceData? = null
     @Volatile private var showDebugMesh: Boolean = false
     @Volatile private var lastReportTimeMs: Long = 0L
 
@@ -55,6 +57,9 @@ class RealisticAvatarGLRenderer(
     private var currentFps = 0
 
     fun setAvatarData(bitmap: Bitmap, faceData: DetectedFaceData) {
+        if (bitmap.isRecycled) return
+        // Avoid re-uploading texture & reallocating DirectByteBuffers on every micRms/diagnostics recomposition!
+        if (bitmap === uploadedBitmap && faceData === uploadedFaceData) return
         pendingBitmap = bitmap
         pendingFaceData = faceData
     }
@@ -71,6 +76,17 @@ class RealisticAvatarGLRenderer(
         val rendererName = GLES30.glGetString(GLES30.GL_RENDERER) ?: "Unknown GLES GPU"
         onGpuDetected(rendererName)
 
+        // Reset texture handle on fresh EGL context so avatar re-uploads cleanly after pause/resume
+        portraitTexId = 0
+        val prevBmp = uploadedBitmap
+        val prevFace = uploadedFaceData
+        uploadedBitmap = null
+        uploadedFaceData = null
+        if (pendingBitmap == null && prevBmp != null && !prevBmp.isRecycled && prevFace != null) {
+            pendingBitmap = prevBmp
+            pendingFaceData = prevFace
+        }
+
         meshProgram = createProgram(MESH_VERTEX_SHADER, MESH_FRAGMENT_SHADER)
         mouthProgram = createProgram(MOUTH_VERTEX_SHADER, MOUTH_FRAGMENT_SHADER)
         debugProgram = createProgram(DEBUG_VERTEX_SHADER, DEBUG_FRAGMENT_SHADER)
@@ -86,17 +102,23 @@ class RealisticAvatarGLRenderer(
         // Upload any newly chosen portrait texture & build its canonical 540-vertex mesh on GL thread
         val bmp = pendingBitmap
         val face = pendingFaceData
-        if (bmp != null && face != null) {
+        if (bmp != null && face != null && !bmp.isRecycled) {
             pendingBitmap = null
             pendingFaceData = null
-            uploadPortraitTexture(bmp)
-            imageAspect = bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()
-            val geo = PortraitMeshGeometry(context, face)
-            geometry = geo
-            meshVertexBuf = allocateFloatBuffer(geo.packedVertices.size)
-            meshIndexBuf = allocateShortBuffer(geo.meshIndices)
-            mouthVertexBuf = allocateFloatBuffer(geo.mouthVertexBuffer.size)
-            mouthIndexBuf = allocateShortBuffer(geo.mouthIndices)
+            try {
+                uploadPortraitTexture(bmp)
+                imageAspect = bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()
+                val geo = PortraitMeshGeometry(context, face)
+                geometry = geo
+                meshVertexBuf = allocateFloatBuffer(geo.packedVertices.size)
+                meshIndexBuf = allocateShortBuffer(geo.meshIndices)
+                mouthVertexBuf = allocateFloatBuffer(geo.mouthVertexBuffer.size)
+                mouthIndexBuf = allocateShortBuffer(geo.mouthIndices)
+                uploadedBitmap = bmp
+                uploadedFaceData = face
+            } catch (_: Throwable) {
+                return
+            }
         }
 
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
