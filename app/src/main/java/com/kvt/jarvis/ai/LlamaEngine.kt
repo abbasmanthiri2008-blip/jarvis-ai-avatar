@@ -191,7 +191,13 @@ class LlamaEngine : AiEngine {
         check(nativeLibLoaded) { "Native llama.cpp library is not built in this APK." }
         check(loaded) { MISSING_MODEL_MESSAGE }
 
-        val systemPrompt = PromptFormatter.buildSystemPrompt(memoryFacts, userMoodHint, skillInstructions, webContext)
+        val systemPrompt = PromptFormatter.buildSystemPrompt(
+            memoryFacts = memoryFacts,
+            userMoodHint = userMoodHint,
+            skillInstructions = skillInstructions,
+            webContext = webContext,
+            userText = userText
+        )
         val prompt = PromptFormatter.format(
             template = activeTemplate,
             systemPrompt = systemPrompt,
@@ -199,7 +205,7 @@ class LlamaEngine : AiEngine {
             userText = userText
         )
 
-        val tokenBudget = if (userText.trim().length <= 14) 64 else 128
+        val tokenBudget = if (userText.trim().length <= 16) 96 else 192
         val rawBytes = nativeGenerateBytes(prompt.toByteArray(Charsets.UTF_8), tokenBudget)
             ?: throw IllegalStateException("ERROR: native generator returned null.")
         val result = String(rawBytes, Charsets.UTF_8)

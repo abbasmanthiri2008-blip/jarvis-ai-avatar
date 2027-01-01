@@ -1146,7 +1146,15 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                         val historyPairs = _state.value.messages
                             .dropLast(1)
                             .windowed(size = 2, step = 1)
-                            .filter { it[0].role == "நீ" && it[1].role == "JARVIS" }
+                            .filter {
+                                it[0].role == "நீ" &&
+                                    it[1].role == "JARVIS" &&
+                                    !it[1].text.startsWith("Error:") &&
+                                    !it[1].text.startsWith("AI model not installed") &&
+                                    !it[1].text.startsWith("Gemini API key missing") &&
+                                    !it[1].text.startsWith("நிறுத்தப்பட்டது") &&
+                                    !it[1].text.startsWith("பிழை:")
+                            }
                             .map { it[0].text to it[1].text }
                         val facts = _state.value.memoryFacts.map { it.content }
                         val skillInstructions = SkillPromptComposer.composeInstructions(_state.value.skills)

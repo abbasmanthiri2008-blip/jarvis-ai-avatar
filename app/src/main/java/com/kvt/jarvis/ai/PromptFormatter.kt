@@ -10,27 +10,39 @@ object PromptFormatter {
         "<end_of_turn>",
         "<|im_end|>",
         "<|eot_id|>",
+        "<|end_of_text|>",
         "<|end|>",
         "</s>",
         "<|endoftext|>",
         "<start_of_turn>",
-        "<|im_start|>"
+        "<|im_start|>",
+        "<|user|>",
+        "<|assistant|>",
+        "<|system|>"
     )
+
+    private val closedThinkRegex = Regex("""<think>.*?</think>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val openThinkRegex = Regex("""<think>.*$""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val emotionTagRegex = Regex("""\[EMOTION\s*:\s*[^\]]*]""", RegexOption.IGNORE_CASE)
+    private val partialEmotionRegex = Regex("""\[EMOTION[^\]]*$""", RegexOption.IGNORE_CASE)
+    private val leadingRoleRegex = Regex("""^(?:JARVIS|Assistant|Model|AI)\s*:\s*""", RegexOption.IGNORE_CASE)
+
+    fun isTamilScript(text: String): Boolean = text.any { it in '\u0B80'..'\u0BFF' }
 
     fun buildSystemPrompt(
         memoryFacts: List<String>,
         userMoodHint: String?,
         skillInstructions: String = "",
-        webContext: String = ""
+        webContext: String = "",
+        userText: String = ""
     ): String = buildString {
-        append(
-            "You are JARVIS, a fast Tamil AI assistant. Call the user 'sir'. " +
-                "Reply in 1-2 short Tamil sentences. " +
-                "Start with one tag: [EMOTION:NEUTRAL], [EMOTION:HAPPY], [EMOTION:LAUGHING], " +
-                "[EMOTION:SAD], [EMOTION:ANGRY], [EMOTION:SURPRISED], or [EMOTION:THINKING]."
-        )
+        if (isTamilScript(userText)) {
+            append("You are JARVIS, a helpful AI assistant. Reply clearly in 1-2 short natural Tamil sentences. Call the user 'sir' when natural.")
+        } else {
+            append("You are JARVIS, a helpful, concise AI assistant. Reply clearly in 1-2 short sentences in the user's language.")
+        }
         if (skillInstructions.isNotBlank()) {
-            append(skillInstructions.take(600))
+            append("\n").append(skillInstructions.trim().take(500))
         }
         if (memoryFacts.isNotEmpty()) {
             append("\nMemory:\n")
@@ -40,7 +52,7 @@ object PromptFormatter {
             append("\nUser mood: ").append(userMoodHint)
         }
         if (webContext.isNotBlank()) {
-            append(webContext.take(700))
+            append("\n").append(webContext.trim().take(700))
         }
     }
 
@@ -115,10 +127,16 @@ object PromptFormatter {
 
     fun cleanOutput(raw: String): String {
         var out = raw
+        // Cut off at any leaked end-of-turn / next-turn marker
         for (tok in stopTokens) {
             val idx = out.indexOf(tok)
             if (idx >= 0) out = out.substring(0, idx)
         }
+        // Strip Qwen 3 / DeepSeek R1 <think>...</think> reasoning blocks (closed and unclosed)
+        out = out.replace(closedThinkRegex, "").replace(openThinkRegex, "")
+        // Strip any stray/partial [EMOTION:...] tags and leading role prefixes
+        out = out.replace(emotionTagRegex, "").replace(partialEmotionRegex, "")
+        out = out.trimStart().replaceFirst(leadingRoleRegex, "")
         return out.trim()
     }
 }

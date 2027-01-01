@@ -225,11 +225,14 @@ static void notify_token(JNIEnv * env, jobject thiz, jmethodID mid, const char *
 
 static bool is_special_stop_piece(const std::string & s) {
     return s == "<|im_end|>" ||
+           s == "<|im_start|>" ||
            s == "<|eot_id|>" ||
            s == "<end_of_turn>" ||
+           s == "<start_of_turn>" ||
            s == "<|endoftext|>" ||
            s == "<|end_of_text|>" ||
            s == "<|end|>" ||
+           s == "<|user|>" ||
            s == "</s>";
 }
 
@@ -482,17 +485,22 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeGenerateBytes(
 
         llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
         llama_sampler * sampler = llama_sampler_chain_init(sparams);
-        llama_sampler_chain_add(sampler, llama_sampler_init_top_k(16));
-        llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.85f, 1));
-        llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.25f));
-        llama_sampler_chain_add(sampler, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+        // Balanced mobile instruct sampling: repetition penalty prevents loops on 0.5B-1.7B models
+        llama_sampler_chain_add(sampler, llama_sampler_init_penalties(llama_vocab_n_tokens(g_vocab), 64, 1.10f, 0.0f, 0.0f));
+        llama_sampler_chain_add(sampler, llama_sampler_init_top_k(40));
+        llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.90f, 1));
+        llama_sampler_chain_add(sampler, llama_sampler_init_min_p(0.05f, 1));
+        llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.55f));
+        const uint32_t seed = static_cast<uint32_t>(
+            std::chrono::steady_clock::now().time_since_epoch().count() & 0xFFFFFFFFu);
+        llama_sampler_chain_add(sampler, llama_sampler_init_dist(seed));
 
         jclass thiz_cls = thiz ? env->GetObjectClass(thiz) : nullptr;
         jmethodID token_mid = thiz_cls ? env->GetMethodID(thiz_cls, "onNativeToken", "([B)V") : nullptr;
         if (!token_mid && env->ExceptionCheck()) env->ExceptionClear();
 
         std::string output;
-        const int limit = std::clamp(max_tokens, 16, 256);
+        const int limit = std::clamp(max_tokens, 16, 320);
         int generated_tokens = 0;
         bool first_token_logged = false;
         bool decode_error = false;
@@ -545,12 +553,6 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeGenerateBytes(
                 notify_token(env, thiz, token_mid, piece, static_cast<size_t>(n));
             }
             generated_tokens++;
-
-            if (i >= 24 && output.find('\n') != std::string::npos &&
-                (output.find('.') != std::string::npos || output.find('!') != std::string::npos || output.find('?') != std::string::npos)) {
-                stop_reason = "newline_sentence";
-                break;
-            }
 
             llama_token next = token;
             if (!fill_batch_tokens(batch, &next, 1, n_pos, true)) {

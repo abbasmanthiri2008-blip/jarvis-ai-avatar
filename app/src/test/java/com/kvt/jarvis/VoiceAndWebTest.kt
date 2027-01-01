@@ -36,14 +36,21 @@ class VoiceAndWebTest {
     }
 
     @Test
-    fun `model catalog includes 18 verified free models with compact gemma, qwen3 and dolphin`() {
+    fun `model catalog includes 25 verified free models with compact 0_5b to 1_7b lineup`() {
         val models = ModelCatalog.ALL_FREE_MODELS
-        assertEquals(18, models.size)
+        assertEquals(25, models.size)
         assertTrue(models.any { it.id == "gemma-3-270m-it" })
         assertTrue(models.any { it.id == "qwen-3-0.6b" })
         assertTrue(models.any { it.id == "qwen-3-1.7b" })
         assertTrue(models.any { it.id == "deepseek-r1-distill-qwen-1.5b" })
         assertTrue(models.any { it.id == "dolphin-3.0-llama-3.2-3b" })
+        assertTrue(models.any { it.id == "dolphin-3.0-qwen-2.5-0.5b" })
+        assertTrue(models.any { it.id == "dolphin-3.0-llama-3.2-1b" })
+        assertTrue(models.any { it.id == "dolphin-3.0-qwen-2.5-1.5b" })
+        assertTrue(models.any { it.id == "lfm-2.5-1.2b-instruct" })
+        assertTrue(models.any { it.id == "qwen-2.5-coder-0.5b-instruct" })
+        assertTrue(models.any { it.id == "qwen-2.5-coder-1.5b-instruct" })
+        assertTrue(models.any { it.id == "qwen-2.5-math-1.5b-instruct" })
         assertTrue(models.all { it.downloadUrl.startsWith("https://huggingface.co/") && it.downloadUrl.endsWith(".gguf") })
     }
 }

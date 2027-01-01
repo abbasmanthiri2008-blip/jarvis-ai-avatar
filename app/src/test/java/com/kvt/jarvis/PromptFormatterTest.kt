@@ -31,18 +31,22 @@ class PromptFormatterTest {
     }
 
     @Test
-    fun `cleans trailing stop tokens from local model outputs`() {
-        assertEquals("[EMOTION:HAPPY] வணக்கம்!", PromptFormatter.cleanOutput("[EMOTION:HAPPY] வணக்கம்!<end_of_turn>\nExtra"))
-        assertEquals("சரி", PromptFormatter.cleanOutput("சரி<|im_end|>"))
-        assertEquals("Hello", PromptFormatter.cleanOutput("Hello<|eot_id|>"))
+    fun `cleans trailing stop tokens think blocks emotion tags and role prefixes`() {
+        assertEquals("வணக்கம்!", PromptFormatter.cleanOutput("[EMOTION:HAPPY] வணக்கம்!<end_of_turn>\nExtra"))
+        assertEquals("சரி", PromptFormatter.cleanOutput("Assistant: சரி<|im_end|>"))
+        assertEquals("Hello", PromptFormatter.cleanOutput("<think>internal reasoning</think>Hello<|eot_id|>"))
+        assertEquals("", PromptFormatter.cleanOutput("<think>cut off mid thought"))
+        assertEquals("Hi there!", PromptFormatter.cleanOutput("JARVIS: [EMOTION:NEUTRAL] Hi there!<|end_of_text|>"))
     }
 
     @Test
-    fun `local system prompt stays compact for mobile batching and speed`() {
-        val sys = PromptFormatter.buildSystemPrompt(emptyList(), null)
-        assertTrue("Expected compact prompt < 260 chars, got ${sys.length}", sys.length < 260)
-        assertTrue(sys.contains("JARVIS"))
-        assertTrue(sys.contains("sir"))
-        assertTrue(sys.contains("Tamil"))
+    fun `local system prompt stays ultra compact and matches user language`() {
+        val en = PromptFormatter.buildSystemPrompt(emptyList(), null, userText = "Hello JARVIS")
+        val ta = PromptFormatter.buildSystemPrompt(emptyList(), null, userText = "வணக்கம் சார்")
+        assertTrue("Expected compact EN prompt < 150 chars, got ${en.length}", en.length < 150)
+        assertTrue("Expected compact TA prompt < 150 chars, got ${ta.length}", ta.length < 150)
+        assertTrue(en.contains("JARVIS"))
+        assertTrue(ta.contains("Tamil"))
+        assertTrue(!en.contains("[EMOTION:"))
     }
 }

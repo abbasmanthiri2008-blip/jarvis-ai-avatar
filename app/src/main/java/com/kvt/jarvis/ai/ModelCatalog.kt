@@ -291,9 +291,107 @@ object ModelCatalog {
             sizeBytes = 2_019_382_400L,
             minRamGb = 7.0,
             tamilRating = "Good",
-            badge = "NEW • DOLPHIN 3.0 3B",
+            badge = "DOLPHIN 3.0 • 3B",
             description = "Fine-tuned Llama 3.2 3B instruct model with ChatML formatting for coding, reasoning, and general chat. Close background apps on 8 GB phones.",
             licenseNote = "Llama 3.2 Community License.",
+            template = PromptTemplate.CHATML
+        ),
+        LocalModelSpec(
+            id = "dolphin-3.0-qwen-2.5-0.5b",
+            name = "Dolphin 3.0 Qwen 2.5 0.5B",
+            family = "Cognitive Computations / Dolphin",
+            fileName = "Dolphin3.0-Qwen2.5-0.5B-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/Dolphin3.0-Qwen2.5-0.5B-GGUF/resolve/main/Dolphin3.0-Qwen2.5-0.5B-Q4_K_M.gguf",
+            sizeBytes = 397_811_008L,
+            minRamGb = 3.0,
+            tamilRating = "Basic",
+            badge = "NEW • FAST DOLPHIN 0.5B",
+            description = "Featherweight 379 MB Dolphin 3.0 built on Qwen 2.5. Instant replies with low battery use and exact ChatML formatting.",
+            licenseNote = "Apache 2.0 License.",
+            template = PromptTemplate.CHATML
+        ),
+        LocalModelSpec(
+            id = "dolphin-3.0-llama-3.2-1b",
+            name = "Dolphin 3.0 Llama 3.2 1B",
+            family = "Cognitive Computations / Dolphin",
+            fileName = "Dolphin3.0-Llama3.2-1B-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/Dolphin3.0-Llama3.2-1B-GGUF/resolve/main/Dolphin3.0-Llama3.2-1B-Q4_K_M.gguf",
+            sizeBytes = 807_697_440L,
+            minRamGb = 4.0,
+            tamilRating = "Basic",
+            badge = "NEW • FAST DOLPHIN 1B",
+            description = "Fast 1B sibling of Dolphin 3.0 3B (~770 MB). Runs much quicker on 6–8 GB phones with crisp English & ChatML chat.",
+            licenseNote = "Llama 3.2 Community License.",
+            template = PromptTemplate.CHATML
+        ),
+        LocalModelSpec(
+            id = "dolphin-3.0-qwen-2.5-1.5b",
+            name = "Dolphin 3.0 Qwen 2.5 1.5B",
+            family = "Cognitive Computations / Dolphin",
+            fileName = "Dolphin3.0-Qwen2.5-1.5B-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/Dolphin3.0-Qwen2.5-1.5B-GGUF/resolve/main/Dolphin3.0-Qwen2.5-1.5B-Q4_K_M.gguf",
+            sizeBytes = 986_051_648L,
+            minRamGb = 4.5,
+            tamilRating = "Good",
+            badge = "NEW • BEST 8GB DOLPHIN",
+            description = "Sweet-spot 1.5B Dolphin 3.0 on Qwen 2.5 (940 MB). Much stronger Tamil/multilingual quality and faster than 3B.",
+            licenseNote = "Apache 2.0 License.",
+            template = PromptTemplate.CHATML
+        ),
+        LocalModelSpec(
+            id = "lfm-2.5-1.2b-instruct",
+            name = "LFM 2.5 1.2B Instruct",
+            family = "Liquid AI",
+            fileName = "LiquidAI_LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/LiquidAI_LFM2.5-1.2B-Instruct-GGUF/resolve/main/LiquidAI_LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
+            sizeBytes = 730_895_712L,
+            minRamGb = 4.0,
+            tamilRating = "Good",
+            badge = "NEW • PHONE-FIRST 1.2B",
+            description = "Liquid AI's edge-optimized 1.2B model (697 MB). Engineered specifically for ultra-fast on-device mobile chat.",
+            licenseNote = "Liquid AI Open License (review terms).",
+            template = PromptTemplate.CHATML
+        ),
+        LocalModelSpec(
+            id = "qwen-2.5-coder-0.5b-instruct",
+            name = "Qwen 2.5 Coder 0.5B",
+            family = "Qwen (Alibaba)",
+            fileName = "Qwen2.5-Coder-0.5B-Instruct-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/Qwen2.5-Coder-0.5B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-0.5B-Instruct-Q4_K_M.gguf",
+            sizeBytes = 397_808_288L,
+            minRamGb = 3.0,
+            tamilRating = "Basic",
+            badge = "NEW • TINY CODER",
+            description = "Pocket-sized 379 MB Qwen 2.5 Coder for quick Python, Kotlin, JS, and shell snippets offline.",
+            licenseNote = "Apache 2.0 License.",
+            template = PromptTemplate.CHATML
+        ),
+        LocalModelSpec(
+            id = "qwen-2.5-coder-1.5b-instruct",
+            name = "Qwen 2.5 Coder 1.5B",
+            family = "Qwen (Alibaba)",
+            fileName = "Qwen2.5-Coder-1.5B-Instruct-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-1.5B-Instruct-Q4_K_M.gguf",
+            sizeBytes = 986_048_800L,
+            minRamGb = 4.5,
+            tamilRating = "Good",
+            badge = "NEW • BEST MOBILE CODER",
+            description = "Top offline coding & debugging model under 1 GB (940 MB). Fast and clean on 6–8 GB RAM phones.",
+            licenseNote = "Apache 2.0 License.",
+            template = PromptTemplate.CHATML
+        ),
+        LocalModelSpec(
+            id = "qwen-2.5-math-1.5b-instruct",
+            name = "Qwen 2.5 Math 1.5B",
+            family = "Qwen (Alibaba)",
+            fileName = "Qwen2.5-Math-1.5B-Instruct-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/Qwen2.5-Math-1.5B-Instruct-GGUF/resolve/main/Qwen2.5-Math-1.5B-Instruct-Q4_K_M.gguf",
+            sizeBytes = 986_048_832L,
+            minRamGb = 4.5,
+            tamilRating = "Basic",
+            badge = "NEW • MATH & LOGIC",
+            description = "Specialized 1.5B Qwen math model (940 MB) for step-by-step equations, homework, and calculations offline.",
+            licenseNote = "Apache 2.0 License.",
             template = PromptTemplate.CHATML
         )
     )
@@ -328,6 +426,8 @@ object ModelCatalog {
         val lower = fileName.lowercase()
         return when {
             "dolphin" in lower -> PromptTemplate.CHATML
+            "lfm" in lower -> PromptTemplate.CHATML
+            "deepseek" in lower -> PromptTemplate.CHATML
             "gemma" in lower -> PromptTemplate.GEMMA
             "qwen" in lower || "smollm" in lower -> PromptTemplate.CHATML
             "llama-3" in lower || "llama3" in lower -> PromptTemplate.LLAMA3
