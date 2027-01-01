@@ -19,6 +19,7 @@ class LlamaEngine : AiEngine {
     private external fun nativeLastError(): String
     private external fun nativeSupportsGpuOffload(): Boolean
     private external fun nativeAccelerationInfo(): String
+    private external fun nativeResetContext()
     private external fun nativeUnload()
 
     @Volatile private var loaded = false
@@ -216,8 +217,12 @@ class LlamaEngine : AiEngine {
                 "memFacts=${memoryFacts.size} webChars=${webContext.length} historyTurns=${history.size}"
         )
 
-        val tokenBudget = if (userText.trim().length <= 16) 96 else 192
-        JarvisDebugLog.i("[req=$requestId] NATIVE_INFERENCE_STARTED model=$activeModelName maxTokens=$tokenBudget")
+        val tokenBudget = if (ModelCatalog.SINGLE_MODEL_ONLY_MODE) DEFAULT_MAX_TOKENS
+            else if (userText.trim().length <= 16) 96 else 192
+        JarvisDebugLog.i(
+            "[req=$requestId] NATIVE_INFERENCE_STARTED model=$activeModelName " +
+                "temp=0.6 top_p=0.9 top_k=40 repeat_penalty=1.1 maxTokens=$tokenBudget"
+        )
         val rawBytes = nativeGenerateBytes(prompt.toByteArray(Charsets.UTF_8), tokenBudget)
             ?: throw IllegalStateException("ERROR: native generator returned null.")
         val result = String(rawBytes, Charsets.UTF_8)
@@ -225,6 +230,12 @@ class LlamaEngine : AiEngine {
         val trimmed = result.trim()
         if (trimmed.isEmpty()) throw IllegalStateException("ERROR: Model returned an empty response.")
         return trimmed
+    }
+
+    fun resetContext() {
+        if (loaded && nativeLibLoaded) {
+            try { nativeResetContext() } catch (_: Throwable) {}
+        }
     }
 
     @Synchronized
@@ -237,6 +248,7 @@ class LlamaEngine : AiEngine {
     }
 
     companion object {
+        const val DEFAULT_MAX_TOKENS = 512
         const val MISSING_MODEL_MESSAGE = "AI model not installed. Please download or import a GGUF model."
 
         val nativeLibLoaded: Boolean = if (BuildConfig.HAS_NATIVE_LLAMA) {

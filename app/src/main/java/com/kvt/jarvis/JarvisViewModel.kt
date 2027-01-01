@@ -198,7 +198,8 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _state = MutableStateFlow(
         run {
-            val savedProvider = settingsStore.loadAiProvider()
+            val savedProvider = if (ModelCatalog.SINGLE_MODEL_ONLY_MODE) AiProvider.LOCAL_GEMMA
+                else settingsStore.loadAiProvider()
             val savedModel = settingsStore.loadGeminiModel()
             val keySaved = settingsStore.loadGeminiApiKey().isNotBlank()
             val downloaded = modelManager.downloadedFileIds()
@@ -556,6 +557,15 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setAiProvider(provider: AiProvider) {
+        if (ModelCatalog.SINGLE_MODEL_ONLY_MODE && provider != AiProvider.LOCAL_GEMMA) {
+            _state.update {
+                it.copy(
+                    aiProvider = AiProvider.LOCAL_GEMMA,
+                    statusText = "Single-model stage active: only Dolphin 3.0 Qwen 2.5 1.5B is enabled."
+                )
+            }
+            return
+        }
         settingsStore.saveAiProvider(provider)
         _state.update { s ->
             val label = buildModelLabel(provider, s.geminiApiKeyConfigured, s.geminiModel, s.modelLoaded)
@@ -726,6 +736,12 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun downloadModel(spec: LocalModelSpec) {
+        if (!ModelCatalog.isEnabledInCurrentStage(spec)) {
+            _state.update {
+                it.copy(statusText = "Single-model stage active: only Dolphin 3.0 Qwen 2.5 1.5B is enabled.")
+            }
+            return
+        }
         if (_state.value.activeDownload?.isActive == true) {
             _state.update { it.copy(statusText = "Another download is already running — pause it first.") }
             return
@@ -769,6 +785,12 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadCatalogModel(spec: LocalModelSpec) {
+        if (!ModelCatalog.isEnabledInCurrentStage(spec)) {
+            _state.update {
+                it.copy(statusText = "Single-model stage active: only Dolphin 3.0 Qwen 2.5 1.5B can be loaded.")
+            }
+            return
+        }
         if (!modelLoadInProgress.compareAndSet(false, true)) {
             _state.update { it.copy(statusText = "Another model is currently loading — please wait.") }
             return
@@ -925,6 +947,11 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                 // Preserve the original filename (e.g. Dolphin3.0-Llama3.2-3B-Q4_K_M.gguf) so
                 // prompt template inference selects ChatML/Llama3/Gemma accurately!
                 val displayName = GgufValidator.sanitizeFileName(resolveDisplayName(uri))
+                if (!ModelCatalog.isAllowedFileName(displayName)) {
+                    throw IllegalStateException(
+                        "Single-model stage active: please select Dolphin3.0-Qwen2.5-1.5B-Q4_K_M.gguf"
+                    )
+                }
                 val modelFile = withContext(Dispatchers.IO) {
                     val dir = File(getApplication<Application>().filesDir, "models").apply { mkdirs() }
                     val target = File(dir, displayName)
@@ -1160,10 +1187,12 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                                     !it[1].text.startsWith("பிழை:")
                             }
                             .map { it[0].text to it[1].text }
-                        val facts = _state.value.memoryFacts.map { it.content }
-                        val skillInstructions = SkillPromptComposer.composeInstructions(_state.value.skills)
+                        val facts = if (ModelCatalog.SINGLE_MODEL_ONLY_MODE) emptyList()
+                            else _state.value.memoryFacts.map { it.content }
+                        val skillInstructions = if (ModelCatalog.SINGLE_MODEL_ONLY_MODE) ""
+                            else SkillPromptComposer.composeInstructions(_state.value.skills)
                         val userCtx = _state.value.userVisualContext
-                        val userMood = if (userCtx.faceDetected) {
+                        val userMood = if (!ModelCatalog.SINGLE_MODEL_ONLY_MODE && userCtx.faceDetected) {
                             when {
                                 userCtx.smileScore > 0.5f -> "smiling"
                                 userCtx.surpriseScore > 0.55f -> "surprised"
@@ -1174,9 +1203,11 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
 
                         var webContext = ""
                         var searchedWeb = false
-                        val allowWeb = _state.value.offlineWebAccessEnabled ||
-                            prompt.startsWith("/web ", ignoreCase = true) ||
-                            prompt.startsWith("/ddg ", ignoreCase = true)
+                        val allowWeb = !ModelCatalog.SINGLE_MODEL_ONLY_MODE && (
+                            _state.value.offlineWebAccessEnabled ||
+                                prompt.startsWith("/web ", ignoreCase = true) ||
+                                prompt.startsWith("/ddg ", ignoreCase = true)
+                            )
                         if (allowWeb && WebSearchTool.shouldSearch(prompt)) {
                             _state.update { it.copy(statusText = "Searching DuckDuckGo…") }
                             webSearchTool.search(prompt, maxResults = 3).onSuccess { results ->
@@ -1429,7 +1460,8 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
     fun clearChatHistory() {
         memory.clearMessages()
         geminiEngine.resetConversation()
-        _state.update { it.copy(messages = emptyList(), statusText = "Chat history cleared") }
+        llamaEngine.resetContext()
+        _state.update { it.copy(messages = emptyList(), statusText = "Chat history cleared & context reset") }
     }
 
     fun requestAutomationConfirmation(actionId: String) {

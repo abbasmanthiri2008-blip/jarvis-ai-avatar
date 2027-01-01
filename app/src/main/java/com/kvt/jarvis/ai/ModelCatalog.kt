@@ -47,6 +47,26 @@ data class LocalModelSpec(
  */
 object ModelCatalog {
 
+    /**
+     * Single-model development stage lock:
+     * Only Dolphin 3.0 Qwen 2.5 1.5B Instruct (Q4_K_M) is active in the inference pipeline.
+     * All other catalog entries and downloaded files remain preserved on disk.
+     */
+    const val SINGLE_MODEL_ONLY_MODE: Boolean = true
+    const val SINGLE_MODEL_ID: String = "dolphin-3.0-qwen-2.5-1.5b"
+
+    val SINGLE_MODEL_SPEC: LocalModelSpec
+        get() = ALL_FREE_MODELS.first { it.id == SINGLE_MODEL_ID }
+
+    fun isEnabledInCurrentStage(spec: LocalModelSpec): Boolean =
+        !SINGLE_MODEL_ONLY_MODE || spec.id == SINGLE_MODEL_ID
+
+    fun isAllowedFileName(fileName: String): Boolean {
+        if (!SINGLE_MODEL_ONLY_MODE) return true
+        val lower = fileName.lowercase()
+        return "dolphin" in lower && "qwen" in lower && "1.5b" in lower
+    }
+
     val ALL_FREE_MODELS: List<LocalModelSpec> = listOf(
         LocalModelSpec(
             id = "gemma-3-1b-it",

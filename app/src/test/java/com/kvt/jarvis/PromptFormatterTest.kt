@@ -60,7 +60,12 @@ class PromptFormatterTest {
         assertTrue("Expected compact EN prompt < 150 chars, got ${en.length}", en.length < 150)
         assertTrue("Expected compact TA prompt < 150 chars, got ${ta.length}", ta.length < 150)
         assertTrue(en.contains("JARVIS"))
-        assertTrue(ta.contains("Tamil"))
+        if (com.kvt.jarvis.ai.ModelCatalog.SINGLE_MODEL_ONLY_MODE) {
+            assertEquals(PromptFormatter.FIXED_SINGLE_MODEL_SYSTEM_PROMPT, en)
+            assertEquals(PromptFormatter.FIXED_SINGLE_MODEL_SYSTEM_PROMPT, ta)
+        } else {
+            assertTrue(ta.contains("Tamil"))
+        }
         assertTrue(!en.contains("[EMOTION:"))
     }
 }

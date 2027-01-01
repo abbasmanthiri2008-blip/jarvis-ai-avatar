@@ -34,4 +34,15 @@ class ModelCatalogTest {
         assertEquals(PromptTemplate.TINYLLAMA, ModelCatalog.inferTemplate("tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf"))
         assertEquals(PromptTemplate.DEFAULT_TEMPLATE, ModelCatalog.inferTemplate("custom-unknown-model.gguf"))
     }
+
+    @Test
+    fun `single model mode enables only dolphin 3_0 qwen 2_5 1_5b without removing catalog entries`() {
+        assertEquals(25, ModelCatalog.ALL_FREE_MODELS.size)
+        val enabled = ModelCatalog.ALL_FREE_MODELS.filter { ModelCatalog.isEnabledInCurrentStage(it) }
+        assertEquals(1, enabled.size)
+        assertEquals("dolphin-3.0-qwen-2.5-1.5b", enabled.first().id)
+        assertEquals(PromptTemplate.CHATML, enabled.first().template)
+        assertTrue(ModelCatalog.isAllowedFileName("Dolphin3.0-Qwen2.5-1.5B-Q4_K_M.gguf"))
+        assertTrue(!ModelCatalog.isAllowedFileName("gemma-3-1b-it-Q4_K_M.gguf"))
+    }
 }

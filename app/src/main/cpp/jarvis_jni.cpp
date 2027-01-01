@@ -487,22 +487,22 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeGenerateBytes(
 
         llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
         llama_sampler * sampler = llama_sampler_chain_init(sparams);
-        // Balanced mobile instruct sampling: repetition penalty prevents loops on 0.5B-1.7B models
+        // Baseline settings: repeat_penalty=1.1, top_k=40, top_p=0.9, temp=0.6
         llama_sampler_chain_add(sampler, llama_sampler_init_penalties(llama_vocab_n_tokens(g_vocab), 64, 1.10f, 0.0f, 0.0f));
         llama_sampler_chain_add(sampler, llama_sampler_init_top_k(40));
         llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.90f, 1));
-        llama_sampler_chain_add(sampler, llama_sampler_init_min_p(0.05f, 1));
-        llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.55f));
+        llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.60f));
         const uint32_t seed = static_cast<uint32_t>(
             std::chrono::steady_clock::now().time_since_epoch().count() & 0xFFFFFFFFu);
         llama_sampler_chain_add(sampler, llama_sampler_init_dist(seed));
+        JLOGI("Sampler config: temp=0.60 top_p=0.90 top_k=40 repeat_penalty=1.10 max_tokens=%d seed=%u", max_tokens, seed);
 
         jclass thiz_cls = thiz ? env->GetObjectClass(thiz) : nullptr;
         jmethodID token_mid = thiz_cls ? env->GetMethodID(thiz_cls, "onNativeToken", "([B)V") : nullptr;
         if (!token_mid && env->ExceptionCheck()) env->ExceptionClear();
 
         std::string output;
-        const int limit = std::clamp(max_tokens, 16, 320);
+        const int limit = std::clamp(max_tokens, 16, 512);
         int generated_tokens = 0;
         bool first_token_logged = false;
         bool decode_error = false;
@@ -607,6 +607,18 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeGenerateBytes(
         set_last_error("Unknown native exception during generation.");
         JLOGE("nativeGenerateBytes unknown exception");
         return to_jbyte_array(env, "ERROR: Unknown native generation error.");
+    }
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_kvt_jarvis_ai_LlamaEngine_nativeResetContext(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_ctx) {
+        if (auto * mem = llama_get_memory(g_ctx)) {
+            llama_memory_clear(mem, true);
+            JLOGI("KV context memory cleared for new chat");
+        }
     }
 }
 

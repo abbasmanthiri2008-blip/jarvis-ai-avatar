@@ -32,13 +32,20 @@ object PromptFormatter {
 
     fun isTamilScript(text: String): Boolean = text.any { it in '\u0B80'..'\u0BFF' }
 
+    const val FIXED_SINGLE_MODEL_SYSTEM_PROMPT =
+        "You are JARVIS, a helpful AI assistant. Reply clearly, accurately, and concisely in the user's language."
+
     fun buildSystemPrompt(
         memoryFacts: List<String>,
         userMoodHint: String?,
         skillInstructions: String = "",
         webContext: String = "",
         userText: String = ""
-    ): String = buildString {
+    ): String {
+        if (ModelCatalog.SINGLE_MODEL_ONLY_MODE) {
+            return FIXED_SINGLE_MODEL_SYSTEM_PROMPT
+        }
+        return buildString {
         if (isTamilScript(userText)) {
             append("You are JARVIS, a helpful AI assistant. Follow the user's instructions and reply clearly in natural Tamil.")
         } else {
@@ -56,6 +63,7 @@ object PromptFormatter {
         }
         if (webContext.isNotBlank()) {
             append("\n").append(webContext.trim().take(700))
+        }
         }
     }
 

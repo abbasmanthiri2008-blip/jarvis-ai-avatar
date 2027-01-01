@@ -130,31 +130,61 @@ fun ModelHubScreen(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Quick card linking to Cloud Gemini API option
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = JarvisColors.SurfaceElevated),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
+            if (ModelCatalog.SINGLE_MODEL_ONLY_MODE) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF0E2936)),
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .border(1.dp, JarvisColors.Cyan.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Want 0 GB storage & fastest Tamil?", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
                             Text(
-                                "Use Cloud Gemini API (gemini-3.5-flash-lite / gemini-3.8-flash) with your AI Studio key.",
+                                "Single-Model Stage Active",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = JarvisColors.Cyan
+                            )
+                            Text(
+                                "Only Dolphin 3.0 Qwen 2.5 1.5B (Q4_K_M) is enabled in the active pipeline. " +
+                                    "All other catalog entries and downloaded files remain preserved on disk.",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = JarvisColors.TextSecondary
+                                color = JarvisColors.TextPrimary
                             )
                         }
-                        Spacer(Modifier.width(8.dp))
-                        TextButton(onClick = onOpenGeminiSettings) {
-                            Text(if (state.aiProvider == AiProvider.CLOUD_GEMINI && state.geminiApiKeyConfigured) "Active" else "Setup")
+                    }
+                }
+            } else {
+                // Quick card linking to Cloud Gemini API option
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = JarvisColors.SurfaceElevated),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Want 0 GB storage & fastest Tamil?", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "Use Cloud Gemini API (gemini-3.5-flash-lite / gemini-3.8-flash) with your AI Studio key.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = JarvisColors.TextSecondary
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            TextButton(onClick = onOpenGeminiSettings) {
+                                Text(if (state.aiProvider == AiProvider.CLOUD_GEMINI && state.geminiApiKeyConfigured) "Active" else "Setup")
+                            }
                         }
                     }
                 }
@@ -164,7 +194,7 @@ fun ModelHubScreen(
                 item {
                     Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                         Text(
-                            "No downloaded models yet. Switch to 'All (${ModelCatalog.ALL_FREE_MODELS.size})' and tap Download on Gemma 3 1B, Qwen 2.5 1.5B, or Dolphin 3.0 3B!",
+                            "No downloaded models yet. Switch to 'All (${ModelCatalog.ALL_FREE_MODELS.size})' and tap Download on Dolphin 3.0 Qwen 2.5 1.5B!",
                             style = MaterialTheme.typography.bodySmall,
                             color = JarvisColors.TextSecondary
                         )
@@ -172,17 +202,25 @@ fun ModelHubScreen(
                 }
             }
 
-            items(filteredModels, key = { it.id }) { spec ->
+            val orderedModels = if (ModelCatalog.SINGLE_MODEL_ONLY_MODE) {
+                filteredModels.sortedBy { if (ModelCatalog.isEnabledInCurrentStage(it)) 0 else 1 }
+            } else {
+                filteredModels
+            }
+
+            items(orderedModels, key = { it.id }) { spec ->
                 val isDownloaded = spec.id in state.downloadedModelIds
                 val isActive = state.activeLocalModelId == spec.id && state.modelLoaded &&
                     state.aiProvider == AiProvider.LOCAL_GEMMA
                 val progress = state.activeDownload?.takeIf { it.modelId == spec.id }
                 val ramOk = totalRamGb <= 0.0 || totalRamGb >= spec.minRamGb - 0.3
+                val enabledForStage = ModelCatalog.isEnabledInCurrentStage(spec)
 
                 ModelCatalogCard(
                     spec = spec,
                     isDownloaded = isDownloaded,
                     isActive = isActive,
+                    enabledForStage = enabledForStage,
                     ramFits = ramOk,
                     busy = state.aiBusy,
                     downloadActive = progress?.isActive == true,
@@ -215,6 +253,7 @@ private fun ModelCatalogCard(
     spec: LocalModelSpec,
     isDownloaded: Boolean,
     isActive: Boolean,
+    enabledForStage: Boolean,
     ramFits: Boolean,
     busy: Boolean,
     downloadActive: Boolean,
@@ -340,12 +379,12 @@ private fun ModelCatalogCard(
                     isDownloaded -> {
                         Button(
                             onClick = onLoad,
-                            enabled = !busy,
+                            enabled = enabledForStage && !busy,
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Load Model")
+                            Text(if (enabledForStage) "Load Model" else "Disabled (Single-Model Stage)")
                         }
                         IconButton(onClick = onDelete) {
                             Icon(Icons.Default.DeleteOutline, contentDescription = "Delete model", tint = JarvisColors.TextSecondary)
@@ -354,11 +393,12 @@ private fun ModelCatalogCard(
                     else -> {
                         Button(
                             onClick = onDownload,
+                            enabled = enabledForStage,
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Default.Download, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Download Free (${spec.sizeLabel})")
+                            Text(if (enabledForStage) "Download Free (${spec.sizeLabel})" else "Paused (Single-Model Stage)")
                         }
                     }
                 }
