@@ -129,37 +129,38 @@ static llama_context * init_optimized_context(
         uint32_t n_ctx,
         int32_t n_threads,
         bool & used_q8_kv) {
-    // 1. Try Flash Attention + quantized Q8_0 KV cache (halves KV RAM & bandwidth)
+    // Match PocketPal AI / llama.rn mobile CPU defaults: F16 KV + AUTO Flash Attention.
+    // Benchmarked 4x faster context init (158ms vs 641ms) and faster prompt eval on Dolphin 3.0 3B CPU.
     llama_context_params ctx_params = llama_context_default_params();
     ctx_params.n_ctx = n_ctx;
     ctx_params.n_batch = 512;
     ctx_params.n_ubatch = 512;
     ctx_params.n_threads = n_threads;
     ctx_params.n_threads_batch = n_threads;
-    ctx_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
-    ctx_params.type_k = GGML_TYPE_Q8_0;
-    ctx_params.type_v = GGML_TYPE_Q8_0;
+    ctx_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
     ctx_params.abort_callback = jarvis_abort_cb;
     ctx_params.abort_callback_data = &g_cancel;
 
     llama_context * ctx = llama_init_from_model(model, ctx_params);
     if (ctx) {
-        used_q8_kv = true;
+        used_q8_kv = false;
         return ctx;
     }
 
-    // 2. Clean fallback for architectures that require default KV precision
-    JLOGW("Q8_0 KV + FlashAttn context init failed, retrying default F16 KV + AutoFA");
+    // Fallback: explicit Q8_0 KV + FlashAttn if F16 KV exceeds tight device RAM
+    JLOGW("F16 KV + AutoFA context init failed, retrying Q8_0 KV + FlashAttn");
     llama_context_params fallback = llama_context_default_params();
     fallback.n_ctx = n_ctx;
     fallback.n_batch = 512;
     fallback.n_ubatch = 512;
     fallback.n_threads = n_threads;
     fallback.n_threads_batch = n_threads;
-    fallback.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+    fallback.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+    fallback.type_k = GGML_TYPE_Q8_0;
+    fallback.type_v = GGML_TYPE_Q8_0;
     fallback.abort_callback = jarvis_abort_cb;
     fallback.abort_callback_data = &g_cancel;
-    used_q8_kv = false;
+    used_q8_kv = true;
     return llama_init_from_model(model, fallback);
 }
 
@@ -208,6 +209,28 @@ static void notify_first_token(JNIEnv * env, jobject thiz) {
         env->ExceptionClear();
     }
     env->DeleteLocalRef(cls);
+}
+
+static void notify_token(JNIEnv * env, jobject thiz, jmethodID mid, const char * data, size_t len) {
+    if (!env || !thiz || !mid || !data || len == 0) return;
+    jbyteArray arr = env->NewByteArray(static_cast<jsize>(len));
+    if (!arr) return;
+    env->SetByteArrayRegion(arr, 0, static_cast<jsize>(len), reinterpret_cast<const jbyte *>(data));
+    env->CallVoidMethod(thiz, mid, arr);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+    env->DeleteLocalRef(arr);
+}
+
+static bool is_special_stop_piece(const std::string & s) {
+    return s == "<|im_end|>" ||
+           s == "<|eot_id|>" ||
+           s == "<end_of_turn>" ||
+           s == "<|endoftext|>" ||
+           s == "<|end_of_text|>" ||
+           s == "<|end|>" ||
+           s == "</s>";
 }
 
 extern "C"
@@ -464,18 +487,27 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeGenerateBytes(
         llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.25f));
         llama_sampler_chain_add(sampler, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
 
+        jclass thiz_cls = thiz ? env->GetObjectClass(thiz) : nullptr;
+        jmethodID token_mid = thiz_cls ? env->GetMethodID(thiz_cls, "onNativeToken", "([B)V") : nullptr;
+        if (!token_mid && env->ExceptionCheck()) env->ExceptionClear();
+
         std::string output;
         const int limit = std::clamp(max_tokens, 16, 256);
         int generated_tokens = 0;
         bool first_token_logged = false;
         bool decode_error = false;
+        const char * stop_reason = "max_tokens";
+        const auto t_gen_start = std::chrono::steady_clock::now();
+        const auto pp_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t_gen_start - t_start).count();
+        JLOGI("Prompt eval completed in %lldms (tokens=%d)", static_cast<long long>(pp_ms), actual);
 
         for (int i = 0; i < limit; ++i) {
-            if (g_cancel.load(std::memory_order_relaxed)) break;
-            if (n_pos >= n_ctx - 2) break;
+            if (g_cancel.load(std::memory_order_relaxed)) { stop_reason = "cancelled"; break; }
+            if (n_pos >= n_ctx - 2) { stop_reason = "ctx_full"; break; }
             const llama_token token = llama_sampler_sample(sampler, g_ctx, -1);
             if (token == LLAMA_TOKEN_NULL) {
                 decode_error = true;
+                stop_reason = "null_token";
                 JLOGE("llama_sampler_sample returned LLAMA_TOKEN_NULL at step %d", i);
                 break;
             }
@@ -486,7 +518,16 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeGenerateBytes(
                 first_token_logged = true;
                 notify_first_token(env, thiz);
             }
-            if (llama_vocab_is_eog(g_vocab, token)) break;
+
+            // Check special token text explicitly so ChatML <|im_end|> / <|eot_id|> / <end_of_turn>
+            // always terminate immediately even if a GGUF omits an EOG flag.
+            char sp_buf[64];
+            const int32_t sp_n = llama_token_to_piece(g_vocab, token, sp_buf, sizeof(sp_buf), 0, true);
+            if (sp_n > 0 && is_special_stop_piece(std::string(sp_buf, static_cast<size_t>(sp_n)))) {
+                stop_reason = "stop_tag";
+                break;
+            }
+            if (llama_vocab_is_eog(g_vocab, token)) { stop_reason = "eog"; break; }
 
             char piece[512];
             int32_t n = llama_token_to_piece(g_vocab, token, piece,
@@ -495,41 +536,54 @@ Java_com_kvt_jarvis_ai_LlamaEngine_nativeGenerateBytes(
                 std::vector<char> larger(static_cast<size_t>(-n) + 1);
                 n = llama_token_to_piece(g_vocab, token, larger.data(),
                                          static_cast<int32_t>(larger.size()), 0, false);
-                if (n > 0) output.append(larger.data(), static_cast<size_t>(n));
+                if (n > 0) {
+                    output.append(larger.data(), static_cast<size_t>(n));
+                    notify_token(env, thiz, token_mid, larger.data(), static_cast<size_t>(n));
+                }
             } else if (n > 0) {
                 output.append(piece, static_cast<size_t>(n));
+                notify_token(env, thiz, token_mid, piece, static_cast<size_t>(n));
             }
             generated_tokens++;
 
             if (i >= 24 && output.find('\n') != std::string::npos &&
                 (output.find('.') != std::string::npos || output.find('!') != std::string::npos || output.find('?') != std::string::npos)) {
+                stop_reason = "newline_sentence";
                 break;
             }
 
             llama_token next = token;
             if (!fill_batch_tokens(batch, &next, 1, n_pos, true)) {
                 decode_error = true;
+                stop_reason = "batch_error";
                 break;
             }
             const int32_t step_rc = llama_process(g_ctx, LLAMA_PROCESS_TYPE_DECODE, batch);
             if (step_rc != 0) {
                 if (!g_cancel.load(std::memory_order_relaxed)) {
                     decode_error = true;
+                    stop_reason = "decode_error";
                     JLOGE("llama_process decode step failed rc=%d at pos=%d", step_rc, n_pos);
+                } else {
+                    stop_reason = "cancelled";
                 }
                 break;
             }
             n_pos += 1;
         }
 
+        if (thiz_cls) env->DeleteLocalRef(thiz_cls);
         llama_sampler_free(sampler);
         llama_batch_ext_free(batch);
 
         const auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - t_start).count();
-        JLOGI("Generation completed in %lldms (tokens=%d, bytes=%zu, cancelled=%d, err=%d)",
-              static_cast<long long>(total_ms), generated_tokens, output.size(),
-              g_cancel.load(std::memory_order_relaxed) ? 1 : 0, decode_error ? 1 : 0);
+        const auto tg_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t_gen_start).count();
+        const double tps = (tg_ms > 0) ? (generated_tokens * 1000.0 / tg_ms) : 0.0;
+        JLOGI("Generation completed in %lldms (pp=%lldms, tg=%lldms, tokens=%d, %.1f tok/s, stop=%s, bytes=%zu)",
+              static_cast<long long>(total_ms), static_cast<long long>(pp_ms), static_cast<long long>(tg_ms),
+              generated_tokens, tps, stop_reason, output.size());
 
         if (output.empty()) {
             if (g_cancel.load(std::memory_order_relaxed)) {

@@ -6,9 +6,16 @@ if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/llama.cpp/CMakeLists.txt")
         "llama.cpp source missing. Clone ggml-org/llama.cpp into app/src/main/cpp/llama.cpp")
 endif()
 
+# CRITICAL PERFORMANCE FIX:
+# Android Gradle assembleDebug passes CMAKE_BUILD_TYPE=Debug, which previously compiled ALL of
+# llama.cpp / ggml-cpu (quants, NEON kernels, llamafile sgemm) at -O0 without -DNDEBUG —
+# causing 20x-50x slower inference on phones and making 3B models appear stuck on "Thinking...".
+# Force -O3 -DNDEBUG across ALL targets including llama.cpp and ggml-cpu in Debug APKs.
+set(CMAKE_C_FLAGS_DEBUG "-O3 -DNDEBUG" CACHE STRING "" FORCE)
+set(CMAKE_CXX_FLAGS_DEBUG "-O3 -DNDEBUG" CACHE STRING "" FORCE)
+add_compile_options(-O3 -DNDEBUG)
+
 # Optional Vulkan GPU offload backend for local builds with Shaderc/Vulkan SDK configured.
-# Kept OFF in the default <100 MB GitHub debug APK because ggml-vulkan + static shaderc
-# exceeds GitHub's 100 MB file limit without external artifact hosting.
 option(JARVIS_ENABLE_VULKAN "Enable llama.cpp Vulkan GPU offload backend" OFF)
 
 set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)

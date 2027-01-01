@@ -19,8 +19,8 @@ android {
         applicationId = "com.kvt.jarvis"
         minSdk = 29
         targetSdk = 35
-        versionCode = 14
-        versionName = "1.4.0-ai-pipeline-fix"
+        versionCode = 15
+        versionName = "1.5.0-dolphin-o3-streaming"
 
         buildConfigField("boolean", "HAS_NATIVE_LLAMA", hasLlamaCppSource.toString())
 
@@ -33,6 +33,8 @@ android {
                 cmake {
                     arguments += listOf(
                         "-DANDROID_STL=c++_shared",
+                        "-DCMAKE_C_FLAGS_DEBUG=-O3 -DNDEBUG",
+                        "-DCMAKE_CXX_FLAGS_DEBUG=-O3 -DNDEBUG",
                         "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384"
                     )
                 }

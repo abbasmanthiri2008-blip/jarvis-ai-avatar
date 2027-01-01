@@ -411,15 +411,16 @@ fun ChatScreen(
                                         strokeWidth = 2.dp,
                                         color = JarvisColors.Cyan
                                     )
-                                    val label = when (state.aiState) {
-                                        com.kvt.jarvis.ai.AiState.LOADING_MODEL -> "Loading AI model… (${state.aiElapsedSeconds}s)"
-                                        com.kvt.jarvis.ai.AiState.GENERATING -> "Generating reply… (${state.aiElapsedSeconds}s)"
+                                    val label = when {
+                                        state.streamingReply.isNotBlank() -> state.streamingReply
+                                        state.aiState == com.kvt.jarvis.ai.AiState.LOADING_MODEL -> "Loading AI model… (${state.aiElapsedSeconds}s)"
+                                        state.aiState == com.kvt.jarvis.ai.AiState.GENERATING -> "Generating reply… (${state.aiElapsedSeconds}s)"
                                         else -> "Thinking… (${state.aiElapsedSeconds}s)"
                                     }
                                     Text(
                                         label,
-                                        color = JarvisColors.Cyan,
-                                        style = MaterialTheme.typography.bodySmall
+                                        color = if (state.streamingReply.isNotBlank()) JarvisColors.TextPrimary else JarvisColors.Cyan,
+                                        style = if (state.streamingReply.isNotBlank()) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall
                                     )
                                 }
                             }

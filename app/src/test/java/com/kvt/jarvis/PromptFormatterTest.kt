@@ -40,8 +40,9 @@ class PromptFormatterTest {
     @Test
     fun `local system prompt stays compact for mobile batching and speed`() {
         val sys = PromptFormatter.buildSystemPrompt(emptyList(), null)
-        assertTrue("Expected compact prompt < 420 chars, got ${sys.length}", sys.length < 420)
-        assertTrue(sys.contains("J.A.R.V.I.S."))
-        assertTrue(sys.contains("சார்"))
+        assertTrue("Expected compact prompt < 260 chars, got ${sys.length}", sys.length < 260)
+        assertTrue(sys.contains("JARVIS"))
+        assertTrue(sys.contains("sir"))
+        assertTrue(sys.contains("Tamil"))
     }
 }

@@ -24,10 +24,9 @@ object PromptFormatter {
         webContext: String = ""
     ): String = buildString {
         append(
-            "You are J.A.R.V.I.S. (Iron Man style): fast, calm, smart Tamil personal AI. " +
-                "Address the user as 'சார்'. Reply directly in 1-2 crisp, clear Tamil sentences " +
-                "(English technical terms allowed; explain longer only if asked). Never claim undone actions. " +
-                "Start every reply with one tag: [EMOTION:NEUTRAL], [EMOTION:HAPPY], [EMOTION:LAUGHING], " +
+            "You are JARVIS, a fast Tamil AI assistant. Call the user 'sir'. " +
+                "Reply in 1-2 short Tamil sentences. " +
+                "Start with one tag: [EMOTION:NEUTRAL], [EMOTION:HAPPY], [EMOTION:LAUGHING], " +
                 "[EMOTION:SAD], [EMOTION:ANGRY], [EMOTION:SURPRISED], or [EMOTION:THINKING]."
         )
         if (skillInstructions.isNotBlank()) {

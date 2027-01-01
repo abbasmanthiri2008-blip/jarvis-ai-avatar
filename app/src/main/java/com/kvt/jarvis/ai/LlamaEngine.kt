@@ -25,6 +25,8 @@ class LlamaEngine : AiEngine {
     @Volatile private var activeTemplate: PromptTemplate = PromptTemplate.GEMMA
     @Volatile private var activeModelName: String = ""
     @Volatile private var firstTokenCallback: (() -> Unit)? = null
+    @Volatile private var tokenCallback: ((String) -> Unit)? = null
+    private val streamBuffer = java.io.ByteArrayOutputStream()
 
     /**
      * Called directly from native jarvis_jni.cpp on the very first sampled token so the
@@ -34,6 +36,22 @@ class LlamaEngine : AiEngine {
     fun onNativeFirstToken() {
         try {
             firstTokenCallback?.invoke()
+        } catch (_: Throwable) {}
+    }
+
+    /**
+     * Called from native jarvis_jni.cpp for every generated token (raw UTF-8 bytes so
+     * multi-byte Tamil characters spanning two token pieces decode cleanly).
+     */
+    @Suppress("unused")
+    fun onNativeToken(chunkUtf8: ByteArray?) {
+        if (chunkUtf8 == null || chunkUtf8.isEmpty()) return
+        try {
+            val fullText = synchronized(streamBuffer) {
+                streamBuffer.write(chunkUtf8)
+                streamBuffer.toString("UTF-8")
+            }
+            tokenCallback?.invoke(fullText)
         } catch (_: Throwable) {}
     }
 
@@ -118,14 +136,17 @@ class LlamaEngine : AiEngine {
         userMoodHint: String? = null,
         skillInstructions: String = "",
         webContext: String = "",
-        onFirstToken: (() -> Unit)? = null
+        onFirstToken: (() -> Unit)? = null,
+        onToken: ((String) -> Unit)? = null
     ): Result<AiReply> = withContext(Dispatchers.IO) {
         if (!loaded) {
             return@withContext Result.failure(
                 IllegalStateException(MISSING_MODEL_MESSAGE)
             )
         }
+        synchronized(streamBuffer) { streamBuffer.reset() }
         firstTokenCallback = onFirstToken
+        tokenCallback = onToken
         try {
             val raw = generate(prompt, conversation, memoryFacts, userMoodHint, skillInstructions, webContext)
             val cleanedTokens = PromptFormatter.cleanOutput(raw)
@@ -142,6 +163,7 @@ class LlamaEngine : AiEngine {
             Result.failure(e)
         } finally {
             firstTokenCallback = null
+            tokenCallback = null
         }
     }
 

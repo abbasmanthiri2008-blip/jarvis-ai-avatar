@@ -19,6 +19,7 @@ import com.kvt.jarvis.ai.LocalModelSpec
 import com.kvt.jarvis.ai.ModelCatalog
 import com.kvt.jarvis.ai.ModelDownloadManager
 import com.kvt.jarvis.ai.ModelDownloadProgress
+import com.kvt.jarvis.ai.PromptFormatter
 import com.kvt.jarvis.ai.RequestOutcome
 import com.kvt.jarvis.ai.WebSearchTool
 import com.kvt.jarvis.automation.AutomationManager
@@ -119,6 +120,7 @@ data class JarvisUiState(
     val accelerationInfo: String = "Checking runtime…",
     val queuedRequestCount: Int = 0,
     val aiBusy: Boolean = false,
+    val streamingReply: String = "",
     val aiState: AiState = AiState.IDLE,
     val lastOutcome: RequestOutcome? = null,
     val lastErrorMessage: String = "",
@@ -1068,6 +1070,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(
                 aiBusy = false,
+                streamingReply = "",
                 aiState = if (ready) AiState.READY else AiState.IDLE,
                 lastOutcome = RequestOutcome.CANCELLED,
                 aiElapsedSeconds = 0,
@@ -1120,6 +1123,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                 it.copy(
                     messages = memory.getRecentMessages(),
                     aiBusy = false,
+                    streamingReply = "",
                     aiState = AiState.ERROR,
                     lastOutcome = RequestOutcome.ERROR,
                     aiErrorActive = true,
@@ -1140,6 +1144,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 messages = memory.getRecentMessages(),
                 aiBusy = true,
+                streamingReply = "",
                 aiState = AiState.THINKING,
                 aiElapsedSeconds = 0,
                 aiErrorActive = false,
@@ -1214,6 +1219,20 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                                 } else it
                             }
                         }
+                        val onToken: (String) -> Unit = { partial ->
+                            val cleanPartial = EmotionContextAnalyzer.stripEmotionTag(
+                                PromptFormatter.cleanOutput(partial)
+                            ).trimStart()
+                            if (cleanPartial.isNotEmpty()) {
+                                _state.update {
+                                    it.copy(
+                                        aiState = AiState.GENERATING,
+                                        streamingReply = cleanPartial,
+                                        statusText = "Generating reply…"
+                                    )
+                                }
+                            }
+                        }
 
                         val cleanPrompt = WebSearchTool.stripPrefix(prompt)
                         val replyRes = when (_state.value.aiProvider) {
@@ -1244,7 +1263,8 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                                     userMoodHint = userMood,
                                     skillInstructions = skillInstructions,
                                     webContext = webContext,
-                                    onFirstToken = onFirstToken
+                                    onFirstToken = onFirstToken,
+                                    onToken = onToken
                                 )
                             }
                         }
@@ -1273,6 +1293,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                                     activeExpression = reply.emotion,
                                     lastLatencyMs = elapsedMs,
                                     lastReplyUsedWeb = searchedWeb,
+                                    streamingReply = "",
                                     aiState = AiState.READY,
                                     lastOutcome = RequestOutcome.SUCCESS,
                                     aiErrorActive = false,
@@ -1313,6 +1334,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                 JarvisDebugLog.i("AI request coroutine cancelled")
                 _state.update {
                     it.copy(
+                        streamingReply = "",
                         aiState = if (it.aiReady) AiState.READY else AiState.IDLE,
                         lastOutcome = RequestOutcome.CANCELLED,
                         statusText = "Generation stopped"
@@ -1322,7 +1344,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                 synchronized(queuedJobs) { queuedJobs.remove(job) }
                 timerJob?.cancel()
                 timerJob = null
-                _state.update { it.copy(aiBusy = false, aiElapsedSeconds = 0) }
+                _state.update { it.copy(aiBusy = false, streamingReply = "", aiElapsedSeconds = 0) }
             }
         }
         synchronized(queuedJobs) { queuedJobs.add(job) }
