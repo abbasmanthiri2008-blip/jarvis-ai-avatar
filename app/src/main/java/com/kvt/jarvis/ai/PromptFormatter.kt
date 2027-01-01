@@ -40,9 +40,9 @@ object PromptFormatter {
         userText: String = ""
     ): String = buildString {
         if (isTamilScript(userText)) {
-            append("You are JARVIS, a helpful AI assistant. Reply clearly in 1-2 short natural Tamil sentences. Call the user 'sir' when natural.")
+            append("You are JARVIS, a helpful AI assistant. Follow the user's instructions and reply clearly in natural Tamil.")
         } else {
-            append("You are JARVIS, a helpful, concise AI assistant. Reply clearly in 1-2 short sentences in the user's language.")
+            append("You are JARVIS, a helpful AI assistant. Follow the user's instructions and reply concisely in the user's language.")
         }
         if (skillInstructions.isNotBlank()) {
             append("\n").append(skillInstructions.trim().take(500))

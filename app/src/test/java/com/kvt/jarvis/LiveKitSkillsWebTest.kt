@@ -26,6 +26,7 @@ class LiveKitSkillsWebTest {
         val prompt = SkillPromptComposer.composeInstructions(skills)
         assertTrue(prompt.contains("Voice Concise Mode"))
         assertTrue(prompt.contains("Coding & Debug Assistant"))
+        assertFalse(SkillPromptComposer.composeInstructions(BuiltInSkillPack.ALL).contains("Tamil", ignoreCase = true))
 
         val custom = BuiltInSkillPack.ALL.first().copy(
             id = "custom_1",
@@ -47,6 +48,10 @@ class LiveKitSkillsWebTest {
         assertTrue(WebSearchTool.shouldSearch("/ddg latest android release"))
         assertTrue(WebSearchTool.shouldSearch("/web chennai news"))
         assertFalse(WebSearchTool.shouldSearch("வணக்கம் நண்பா"))
+        assertFalse(WebSearchTool.shouldSearch("What is 2 + 2? Answer with only the number."))
+        assertFalse(WebSearchTool.shouldSearch("Do you know my name?"))
+        assertFalse(WebSearchTool.shouldSearch("Generate Kotlin code"))
+        assertFalse(WebSearchTool.shouldSearch("உன் பெயர் என்ன?"))
         assertEquals("latest android release", WebSearchTool.stripPrefix("/ddg latest android release"))
 
         val iaParsed = WebSearchTool.parseInstantAnswerJson(

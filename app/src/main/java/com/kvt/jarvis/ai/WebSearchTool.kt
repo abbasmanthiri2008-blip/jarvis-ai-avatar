@@ -104,13 +104,14 @@ class WebSearchTool(
     companion object {
         private val explicitPrefix = Regex("""^/(web|search|ddg|net)\s+""", RegexOption.IGNORE_CASE)
 
-        private val webIntentKeywords = listOf(
-            "today", "latest", "news", "weather", "temperature", "price", "rate", "score",
-            "live", "current", "now", "update", "search", "duckduckgo", "internet", "online",
-            "who is", "what is", "when is", "where is", "date", "time in", "2026", "2027",
-            "stock", "gold", "petrol", "diesel", "cricket", "match", "movie", "release",
-            "இன்று", "செய்தி", "வானிலை", "விலை", "தேடு", "இணையம்", "தற்போது", "யார்",
-            "என்ன", "ஸ்கோர்", "நடப்பு", "நேரம்", "தேதி", "மேட்ச்", "தங்கம்"
+        private val englishWebRegex = Regex(
+            """\b(today|latest|news|weather|temperature|price|cricket|match|score|gold|petrol|diesel|stock|movie|release|search|duckduckgo|internet|online|2026|2027)\b""",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val tamilWebKeywords = listOf(
+            "இன்று", "செய்தி", "வானிலை", "விலை", "தேடு", "இணையம்",
+            "தற்போது", "ஸ்கோர்", "நடப்பு", "தேதி", "மேட்ச்", "தங்கம்"
         )
 
         fun stripPrefix(prompt: String): String =
@@ -120,8 +121,8 @@ class WebSearchTool(
             val trimmed = prompt.trim()
             if (trimmed.isEmpty()) return false
             if (explicitPrefix.containsMatchIn(trimmed)) return true
-            val lower = trimmed.lowercase()
-            return webIntentKeywords.any { lower.contains(it) }
+            if (englishWebRegex.containsMatchIn(trimmed)) return true
+            return tamilWebKeywords.any { trimmed.contains(it) }
         }
 
         private fun cleanTopicForWiki(raw: String): String = raw

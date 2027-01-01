@@ -210,7 +210,11 @@ class LlamaEngine : AiEngine {
             history = history,
             userText = userText
         )
-        JarvisDebugLog.i("[req=$requestId] PROMPT_FORMATTED template=$activeTemplate chars=${prompt.length} historyTurns=${history.size}")
+        JarvisDebugLog.i(
+            "[req=$requestId] PROMPT_FORMATTED template=$activeTemplate chars=${prompt.length} " +
+                "sysChars=${systemPrompt.length} skillsChars=${skillInstructions.length} " +
+                "memFacts=${memoryFacts.size} webChars=${webContext.length} historyTurns=${history.size}"
+        )
 
         val tokenBudget = if (userText.trim().length <= 16) 96 else 192
         JarvisDebugLog.i("[req=$requestId] NATIVE_INFERENCE_STARTED model=$activeModelName maxTokens=$tokenBudget")

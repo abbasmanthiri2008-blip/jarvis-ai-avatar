@@ -30,7 +30,7 @@ object BuiltInSkillPack {
             tamilName = "சுருக்கக் குரல் பதில்",
             category = SkillCategory.VOICE,
             description = "Keeps answers short (1–3 natural spoken sentences) for smooth LiveKit voice & avatar lip-sync.",
-            systemInstruction = "Respond concisely in 1 to 3 natural spoken sentences suitable for real-time Tamil voice playback.",
+            systemInstruction = "Respond concisely in 1 to 3 natural spoken sentences.",
             quickPrompt = "இன்று என் திட்டத்தை சுருக்கமாகக் கூறு.",
             enabled = true
         ),
@@ -42,7 +42,7 @@ object BuiltInSkillPack {
             description = "Instant natural Tamil ↔ English translation, grammar polish, and clear pronunciation tips.",
             systemInstruction = "When asked to translate or teach language, provide natural spoken Tamil alongside clear English explanation.",
             quickPrompt = "Translate to natural spoken Tamil: 'Let's start our meeting in 10 minutes.'",
-            enabled = true
+            enabled = false
         ),
         AiSkill(
             id = "coding_helper",
