@@ -42,8 +42,6 @@ fun SystemScreen(
     var newFact by remember { mutableStateOf("") }
     var geminiKeyDraft by remember { mutableStateOf("") }
     var geminiModelDraft by remember(state.geminiModel) { mutableStateOf(state.geminiModel) }
-    var googleSearchKeyDraft by remember { mutableStateOf("") }
-    var googleSearchCxDraft by remember(state.googleSearchCx) { mutableStateOf(state.googleSearchCx) }
     var liveKitUrlDraft by remember(state.liveKitUrl) { mutableStateOf(state.liveKitUrl) }
     var liveKitTokenDraft by remember { mutableStateOf("") }
     var customSkillName by remember { mutableStateOf("") }
@@ -324,19 +322,16 @@ fun SystemScreen(
                     color = JarvisColors.Emerald
                 )
 
-                // Offline Model Google Search Switch
+                // Offline Model DuckDuckGo Search Switch
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("Offline Model Google Search", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                        Text("Offline Model DuckDuckGo Search", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                         Text(
-                            if (state.googleSearchKeyConfigured && state.googleSearchCx.isNotBlank())
-                                "Full Google Custom Search API active for Gemma/Qwen/Llama/Dolphin (/google or /web)."
-                            else
-                                "Free Google News RSS (Tamil & English) + Wikipedia active. Optional: add Google API key + cx below for full Google web results.",
+                            "Lets Gemma/Qwen/Llama/Dolphin search DuckDuckGo live (Instant Answer + Lite HTML + Wikipedia fallback, no API key). Use /ddg or /web.",
                             style = MaterialTheme.typography.labelSmall,
                             color = JarvisColors.TextSecondary
                         )
@@ -345,46 +340,6 @@ fun SystemScreen(
                         checked = state.offlineWebAccessEnabled,
                         onCheckedChange = { vm.setOfflineWebAccessEnabled(it) }
                     )
-                }
-
-                if (state.offlineWebAccessEnabled) {
-                    OutlinedTextField(
-                        value = googleSearchKeyDraft,
-                        onValueChange = { googleSearchKeyDraft = it },
-                        label = {
-                            Text(
-                                if (state.googleSearchKeyConfigured) "Google Search API Key (Saved — replace)"
-                                else "Google Search API Key (Optional)"
-                            )
-                        },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = googleSearchCxDraft,
-                        onValueChange = { googleSearchCxDraft = it },
-                        label = { Text("Search Engine ID (cx, Optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = {
-                            vm.saveGoogleSearchConfig(googleSearchKeyDraft, googleSearchCxDraft)
-                            if (googleSearchKeyDraft.isNotBlank()) googleSearchKeyDraft = ""
-                        }) {
-                            Text("Save Google Search")
-                        }
-                        if (state.googleSearchKeyConfigured || state.googleSearchCx.isNotBlank()) {
-                            TextButton(onClick = {
-                                googleSearchKeyDraft = ""
-                                googleSearchCxDraft = ""
-                                vm.clearGoogleSearchKey()
-                            }) {
-                                Text("Clear")
-                            }
-                        }
-                    }
                 }
 
                 HorizontalDivider(color = JarvisColors.CardBorder)

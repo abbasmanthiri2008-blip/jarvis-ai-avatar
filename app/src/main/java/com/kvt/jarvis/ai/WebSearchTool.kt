@@ -15,17 +15,16 @@ data class WebSearchSnippet(
 )
 
 /**
- * Google Search tool giving offline llama.cpp models live internet access
- * when enabled (ON by default, toggleable OFF anytime via globe icon).
+ * Free DuckDuckGo internet search tool (no API key required) giving offline
+ * llama.cpp models live web access when enabled (ON by default, toggleable OFF
+ * anytime via globe icon).
  *
- * Uses a 3-layer Google-first fallback chain (no DuckDuckGo, no HTML scraping of blocked pages):
- *  1. Google Custom Search JSON API (when user configures optional API Key + Search Engine ID `cx`)
- *  2. Google News RSS Search (official public Google feed, no API key required, Tamil & English)
- *  3. Wikipedia REST summary API (English & Tamil) for encyclopedia/definition lookups
+ * Uses a 3-layer fallback chain:
+ *  1. DuckDuckGo Instant Answer JSON API
+ *  2. DuckDuckGo Lite HTML snippets
+ *  3. Wikipedia REST summary API (English & Tamil)
  */
 class WebSearchTool(
-    private val googleApiKeyProvider: () -> String = { "" },
-    private val googleCxProvider: () -> String = { "" },
     private val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
@@ -40,47 +39,34 @@ class WebSearchTool(
             try {
                 val encoded = URLEncoder.encode(query, "UTF-8")
                 val snippets = mutableListOf<WebSearchSnippet>()
-                val isTamil = query.any { it in '\u0B80'..'\u0BFF' }
 
-                // 1. Official Google Custom Search JSON API (optional user API key + cx)
-                val apiKey = googleApiKeyProvider().trim()
-                val cx = googleCxProvider().trim()
-                if (apiKey.isNotEmpty() && cx.isNotEmpty()) {
-                    runCatching {
-                        val encKey = URLEncoder.encode(apiKey, "UTF-8")
-                        val encCx = URLEncoder.encode(cx, "UTF-8")
-                        val googleUrl = "https://www.googleapis.com/customsearch/v1" +
-                            "?key=$encKey&cx=$encCx&q=$encoded&num=${maxResults.coerceIn(1, 5)}" +
-                            if (isTamil) "&lr=lang_ta" else ""
-                        val googleReq = Request.Builder()
-                            .url(googleUrl)
-                            .header("User-Agent", "JARVIS-Android/1.3")
-                            .get()
-                            .build()
-                        http.newCall(googleReq).execute().use { resp ->
-                            if (resp.isSuccessful) {
-                                snippets += parseGoogleCustomSearchJson(resp.body?.string().orEmpty(), maxResults)
-                            }
+                // 1. DuckDuckGo Instant Answer JSON API
+                runCatching {
+                    val iaUrl = "https://api.duckduckgo.com/?q=$encoded&format=json&no_html=1&skip_disambig=1"
+                    val iaReq = Request.Builder()
+                        .url(iaUrl)
+                        .header("User-Agent", "JARVIS-Android/1.6")
+                        .get()
+                        .build()
+                    http.newCall(iaReq).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            snippets += parseInstantAnswerJson(resp.body?.string().orEmpty(), maxResults)
                         }
                     }
                 }
 
-                // 2. Key-free Google News RSS Search (public Google feed, Tamil & English India edition)
+                // 2. Fallback to DuckDuckGo Lite HTML snippets
                 if (snippets.isEmpty()) {
                     runCatching {
-                        val rssUrl = if (isTamil) {
-                            "https://news.google.com/rss/search?q=$encoded&hl=ta&gl=IN&ceid=IN:ta"
-                        } else {
-                            "https://news.google.com/rss/search?q=$encoded&hl=en-IN&gl=IN&ceid=IN:en"
-                        }
-                        val rssReq = Request.Builder()
-                            .url(rssUrl)
-                            .header("User-Agent", "JARVIS-Android/1.3")
+                        val htmlUrl = "https://html.duckduckgo.com/html/?q=$encoded"
+                        val htmlReq = Request.Builder()
+                            .url(htmlUrl)
+                            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) JARVIS/1.6")
                             .get()
                             .build()
-                        http.newCall(rssReq).execute().use { resp ->
+                        http.newCall(htmlReq).execute().use { resp ->
                             if (resp.isSuccessful) {
-                                snippets += parseGoogleNewsRss(resp.body?.string().orEmpty(), maxResults)
+                                snippets += parseLiteHtmlSnippets(resp.body?.string().orEmpty(), maxResults)
                             }
                         }
                     }
@@ -89,6 +75,7 @@ class WebSearchTool(
                 // 3. Fallback to Wikipedia REST summary API (Tamil script -> ta.wikipedia, else en.wikipedia)
                 if (snippets.isEmpty()) {
                     runCatching {
+                        val isTamil = query.any { it in '\u0B80'..'\u0BFF' }
                         val lang = if (isTamil) "ta" else "en"
                         val cleanedTopic = cleanTopicForWiki(query)
                         if (cleanedTopic.isNotBlank()) {
@@ -96,7 +83,7 @@ class WebSearchTool(
                             val wikiUrl = "https://$lang.wikipedia.org/api/rest_v1/page/summary/$wikiEncoded"
                             val wikiReq = Request.Builder()
                                 .url(wikiUrl)
-                                .header("User-Agent", "JARVIS-Android/1.3")
+                                .header("User-Agent", "JARVIS-Android/1.6")
                                 .get()
                                 .build()
                             http.newCall(wikiReq).execute().use { resp ->
@@ -110,16 +97,16 @@ class WebSearchTool(
 
                 Result.success(snippets.take(maxResults))
             } catch (e: Exception) {
-                Result.failure(IllegalStateException("Google search failed: ${e.message ?: "offline"}", e))
+                Result.failure(IllegalStateException("DuckDuckGo search failed: ${e.message ?: "offline"}", e))
             }
         }
 
     companion object {
-        private val explicitPrefix = Regex("""^/(web|search|google|net)\s+""", RegexOption.IGNORE_CASE)
+        private val explicitPrefix = Regex("""^/(web|search|ddg|net)\s+""", RegexOption.IGNORE_CASE)
 
         private val webIntentKeywords = listOf(
             "today", "latest", "news", "weather", "temperature", "price", "rate", "score",
-            "live", "current", "now", "update", "search", "google", "internet", "online",
+            "live", "current", "now", "update", "search", "duckduckgo", "internet", "online",
             "who is", "what is", "when is", "where is", "date", "time in", "2026", "2027",
             "stock", "gold", "petrol", "diesel", "cricket", "match", "movie", "release",
             "இன்று", "செய்தி", "வானிலை", "விலை", "தேடு", "இணையம்", "தற்போது", "யார்",
@@ -146,69 +133,13 @@ class WebSearchTool(
         fun formatSnippetsForPrompt(snippets: List<WebSearchSnippet>): String {
             if (snippets.isEmpty()) return ""
             return buildString {
-                append("\nLive Google search results (answer concisely using these facts):\n")
+                append("\nLive DuckDuckGo search results (answer concisely using these facts):\n")
                 snippets.forEachIndexed { idx, s ->
                     append("${idx + 1}. ${s.title}: ${s.snippet.take(220)}")
                     if (s.url.isNotBlank()) append(" (${s.url})")
                     append("\n")
                 }
             }
-        }
-
-        fun parseGoogleCustomSearchJson(json: String, maxResults: Int = 3): List<WebSearchSnippet> {
-            val results = mutableListOf<WebSearchSnippet>()
-            try {
-                val items = JSONObject(json).optJSONArray("items") ?: return emptyList()
-                for (i in 0 until items.length()) {
-                    if (results.size >= maxResults) break
-                    val item = items.optJSONObject(i) ?: continue
-                    val title = item.optString("title").trim()
-                    val snippet = item.optString("snippet").replace(Regex("""\s+"""), " ").trim()
-                    val link = item.optString("link").trim()
-                    if (title.isNotEmpty() || snippet.isNotEmpty()) {
-                        results += WebSearchSnippet(
-                            title = title.ifBlank { "Google Result" }.take(100),
-                            snippet = snippet.take(320),
-                            url = link
-                        )
-                    }
-                }
-            } catch (_: Exception) {}
-            return results.take(maxResults)
-        }
-
-        fun parseGoogleNewsRss(xml: String, maxResults: Int = 3): List<WebSearchSnippet> {
-            val results = mutableListOf<WebSearchSnippet>()
-            val itemRegex = Regex("""<item>(.*?)</item>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-            val titleRegex = Regex("""<title>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-            val linkRegex = Regex("""<link>(.*?)</link>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-            val sourceRegex = Regex("""<source[^>]*>(.*?)</source>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-            val pubDateRegex = Regex("""<pubDate>(.*?)</pubDate>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-
-            for (match in itemRegex.findAll(xml)) {
-                if (results.size >= maxResults) break
-                val block = match.groupValues[1]
-                val rawTitle = titleRegex.find(block)?.groupValues?.get(1)?.stripCdata()?.decodeXml().orEmpty().trim()
-                val link = linkRegex.find(block)?.groupValues?.get(1)?.stripCdata()?.decodeXml().orEmpty().trim()
-                val source = sourceRegex.find(block)?.groupValues?.get(1)?.stripCdata()?.decodeXml().orEmpty().trim()
-                val pubDate = pubDateRegex.find(block)?.groupValues?.get(1)?.stripCdata()?.decodeXml().orEmpty()
-                    .substringBeforeLast(" GMT").trim()
-                if (rawTitle.isNotEmpty()) {
-                    val headline = if (source.isNotEmpty() && rawTitle.endsWith(" - $source")) {
-                        rawTitle.removeSuffix(" - $source").trim()
-                    } else rawTitle
-                    val meta = listOfNotNull(
-                        source.takeIf { it.isNotEmpty() },
-                        pubDate.takeIf { it.isNotEmpty() }
-                    ).joinToString(" • ")
-                    results += WebSearchSnippet(
-                        title = headline.take(120),
-                        snippet = if (meta.isNotEmpty()) "$headline ($meta)" else headline,
-                        url = link
-                    )
-                }
-            }
-            return results
         }
 
         fun parseWikipediaSummaryJson(json: String): List<WebSearchSnippet> = try {
@@ -229,16 +160,68 @@ class WebSearchTool(
             emptyList()
         }
 
-        private fun String.stripCdata(): String = this
-            .removePrefix("<![CDATA[")
-            .removeSuffix("]]>")
+        fun parseInstantAnswerJson(json: String, maxResults: Int = 3): List<WebSearchSnippet> {
+            val results = mutableListOf<WebSearchSnippet>()
+            try {
+                val root = JSONObject(json)
+                val abstractText = root.optString("AbstractText").trim()
+                if (abstractText.isNotEmpty()) {
+                    results += WebSearchSnippet(
+                        title = root.optString("Heading", "Summary").ifBlank { "Summary" },
+                        snippet = abstractText.take(360),
+                        url = root.optString("AbstractURL")
+                    )
+                }
+                val answer = root.optString("Answer").trim()
+                if (answer.isNotEmpty() && results.size < maxResults) {
+                    results += WebSearchSnippet("Answer", answer.take(280), "")
+                }
+                val topics = root.optJSONArray("RelatedTopics")
+                if (topics != null) {
+                    for (i in 0 until topics.length()) {
+                        if (results.size >= maxResults) break
+                        val obj = topics.optJSONObject(i) ?: continue
+                        val text = obj.optString("Text").trim()
+                        val firstUrl = obj.optString("FirstURL")
+                        if (text.isNotEmpty()) {
+                            results += WebSearchSnippet(
+                                title = text.substringBefore(" - ").take(60),
+                                snippet = text.take(260),
+                                url = firstUrl
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+            return results.take(maxResults)
+        }
 
-        private fun String.decodeXml(): String = this
+        fun parseLiteHtmlSnippets(html: String, maxResults: Int = 3): List<WebSearchSnippet> {
+            val results = mutableListOf<WebSearchSnippet>()
+            val titleRegex = Regex("""class="result__a"[^>]*href="([^"]*)"[^>]*>(.*?)</a>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            val snippetRegex = Regex("""class="result__snippet"[^>]*>(.*?)</(?:a|div|span)>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            val tagRegex = Regex("""<[^>]+>""")
+
+            val titles = titleRegex.findAll(html).toList()
+            val snippets = snippetRegex.findAll(html).toList()
+            val count = minOf(maxResults, titles.size)
+            for (i in 0 until count) {
+                val url = titles[i].groupValues[1]
+                val cleanTitle = titles[i].groupValues[2].replace(tagRegex, "").decodeHtml().trim()
+                val cleanSnippet = snippets.getOrNull(i)?.groupValues?.get(1)
+                    ?.replace(tagRegex, "")?.decodeHtml()?.trim().orEmpty()
+                if (cleanTitle.isNotEmpty() || cleanSnippet.isNotEmpty()) {
+                    results += WebSearchSnippet(cleanTitle.take(90), cleanSnippet.take(280), url)
+                }
+            }
+            return results
+        }
+
+        private fun String.decodeHtml(): String = this
             .replace("&amp;", "&")
             .replace("&quot;", "\"")
             .replace("&#x27;", "'")
             .replace("&#39;", "'")
-            .replace("&apos;", "'")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&nbsp;", " ")

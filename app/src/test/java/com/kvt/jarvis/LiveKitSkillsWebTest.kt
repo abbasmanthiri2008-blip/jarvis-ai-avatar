@@ -42,25 +42,25 @@ class LiveKitSkillsWebTest {
     }
 
     @Test
-    fun `google search tool detects queries and parses custom search json and news rss`() {
+    fun `duckduckgo search tool detects queries and parses instant answer and lite html`() {
         assertTrue(WebSearchTool.shouldSearch("இன்று சென்னை வானிலை என்ன?"))
-        assertTrue(WebSearchTool.shouldSearch("/google latest android release"))
+        assertTrue(WebSearchTool.shouldSearch("/ddg latest android release"))
         assertTrue(WebSearchTool.shouldSearch("/web chennai news"))
         assertFalse(WebSearchTool.shouldSearch("வணக்கம் நண்பா"))
-        assertEquals("latest android release", WebSearchTool.stripPrefix("/google latest android release"))
+        assertEquals("latest android release", WebSearchTool.stripPrefix("/ddg latest android release"))
 
-        val cseParsed = WebSearchTool.parseGoogleCustomSearchJson(
-            """{"items":[{"title":"Chennai - Wikipedia","snippet":"Chennai is the capital city of Tamil Nadu.","link":"https://en.wikipedia.org/wiki/Chennai"}]}"""
+        val iaParsed = WebSearchTool.parseInstantAnswerJson(
+            """{"Heading":"Chennai","AbstractText":"Chennai is the capital of Tamil Nadu.","AbstractURL":"https://en.wikipedia.org/wiki/Chennai"}"""
         )
-        assertEquals(1, cseParsed.size)
-        assertEquals("Chennai - Wikipedia", cseParsed.first().title)
-        assertTrue(WebSearchTool.formatSnippetsForPrompt(cseParsed).contains("Live Google search results"))
+        assertEquals(1, iaParsed.size)
+        assertEquals("Chennai", iaParsed.first().title)
+        assertTrue(WebSearchTool.formatSnippetsForPrompt(iaParsed).contains("Live DuckDuckGo search results"))
 
-        val rssParsed = WebSearchTool.parseGoogleNewsRss(
-            """<rss><channel><item><title>Rain likely in Chennai - DD News</title><link>https://news.google.com/rss/articles/abc</link><pubDate>Thu, 31 Dec 2026 10:00:00 GMT</pubDate><source url="https://ddnews.gov.in">DD News</source></item></channel></rss>"""
+        val htmlParsed = WebSearchTool.parseLiteHtmlSnippets(
+            """<a class="result__a" href="https://example.com">Chennai Weather</a><a class="result__snippet">Partly cloudy in Chennai today.</a>"""
         )
-        assertEquals(1, rssParsed.size)
-        assertEquals("Rain likely in Chennai", rssParsed.first().title)
-        assertTrue(rssParsed.first().snippet.contains("DD News"))
+        assertEquals(1, htmlParsed.size)
+        assertEquals("Chennai Weather", htmlParsed.first().title)
+        assertTrue(htmlParsed.first().snippet.contains("cloudy"))
     }
 }

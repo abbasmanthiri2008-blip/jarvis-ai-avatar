@@ -19,8 +19,8 @@ android {
         applicationId = "com.kvt.jarvis"
         minSdk = 29
         targetSdk = 35
-        versionCode = 15
-        versionName = "1.5.0-dolphin-o3-streaming"
+        versionCode = 16
+        versionName = "1.6.0-duckduckgo-search"
 
         buildConfigField("boolean", "HAS_NATIVE_LLAMA", hasLlamaCppSource.toString())
 
