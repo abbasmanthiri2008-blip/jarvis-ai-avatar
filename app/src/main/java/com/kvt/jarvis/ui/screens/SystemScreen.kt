@@ -30,6 +30,8 @@ import com.kvt.jarvis.JarvisViewModel
 import com.kvt.jarvis.ai.AiProvider
 import com.kvt.jarvis.ai.GeminiApiEngine
 import com.kvt.jarvis.ui.theme.JarvisColors
+import com.kvt.jarvis.voice.GeminiLiveManager
+import com.kvt.jarvis.voice.GeminiLiveStatus
 import com.kvt.jarvis.voice.LiveKitStatus
 import com.kvt.jarvis.voice.WakeWordService
 
@@ -42,6 +44,7 @@ fun SystemScreen(
     var newFact by remember { mutableStateOf("") }
     var geminiKeyDraft by remember { mutableStateOf("") }
     var geminiModelDraft by remember(state.geminiModel) { mutableStateOf(state.geminiModel) }
+    var geminiLiveVoice by remember(state.geminiLiveState.voiceName) { mutableStateOf(state.geminiLiveState.voiceName) }
     var liveKitUrlDraft by remember(state.liveKitUrl) { mutableStateOf(state.liveKitUrl) }
     var liveKitTokenDraft by remember { mutableStateOf("") }
     var customSkillName by remember { mutableStateOf("") }
@@ -250,6 +253,68 @@ fun SystemScreen(
                         Text("App Info")
                     }
                 }
+            }
+        }
+
+        // 0. Gemini Live Real-Time Voice Card (integrated from jeshinjs/Jarvis_android_Assistant)
+        Card(colors = CardDefaults.cardColors(containerColor = JarvisColors.Surface), shape = RoundedCornerShape(16.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Gemini Live Real-Time Voice", color = JarvisColors.Cyan, fontWeight = FontWeight.Bold)
+                Text(
+                    "Direct bidirectional WebSocket voice (16 kHz mic in → 24 kHz audio out with echo cancellation & barge-in). Uses your Keystore Gemini API key.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = JarvisColors.TextSecondary
+                )
+                OutlinedTextField(
+                    value = geminiKeyDraft,
+                    onValueChange = { geminiKeyDraft = it },
+                    label = {
+                        Text(
+                            if (state.geminiApiKeyConfigured) "Gemini API Key (Saved in Keystore — replace)"
+                            else "Gemini API Key (required for Live Voice)"
+                        )
+                    },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    GeminiLiveManager.AVAILABLE_VOICES.forEach { voice ->
+                        FilterChip(
+                            selected = geminiLiveVoice == voice,
+                            onClick = { geminiLiveVoice = voice },
+                            label = { Text(voice, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val gl = state.geminiLiveState
+                    Button(onClick = {
+                        vm.toggleGeminiLiveVoice(geminiKeyDraft, geminiLiveVoice)
+                        if (geminiKeyDraft.isNotBlank()) geminiKeyDraft = ""
+                    }) {
+                        Text(if (gl.isActive) "Disconnect Live Voice" else "Start Live Voice")
+                    }
+                    if (gl.isActive) {
+                        OutlinedButton(onClick = { vm.toggleGeminiLiveMute() }) {
+                            Text(if (gl.muted) "Unmute" else "Mute")
+                        }
+                    }
+                }
+                Text(
+                    "${state.geminiLiveState.status.name}: ${state.geminiLiveState.statusMessage}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = when (state.geminiLiveState.status) {
+                        GeminiLiveStatus.LISTENING,
+                        GeminiLiveStatus.USER_SPEAKING,
+                        GeminiLiveStatus.SPEAKING -> JarvisColors.Emerald
+                        GeminiLiveStatus.ERROR -> JarvisColors.Amber
+                        else -> JarvisColors.TextSecondary
+                    }
+                )
             }
         }
 

@@ -45,6 +45,9 @@ import com.kvt.jarvis.skills.SkillCategory
 import com.kvt.jarvis.skills.SkillPackStore
 import com.kvt.jarvis.skills.SkillPromptComposer
 import com.kvt.jarvis.storage.AvatarSettingsStore
+import com.kvt.jarvis.voice.GeminiLiveManager
+import com.kvt.jarvis.voice.GeminiLiveStatus
+import com.kvt.jarvis.voice.GeminiLiveVoiceState
 import com.kvt.jarvis.voice.LiveKitStatus
 import com.kvt.jarvis.voice.LiveKitVoiceManager
 import com.kvt.jarvis.voice.LiveKitVoiceState
@@ -86,6 +89,7 @@ data class JarvisUiState(
     val liveKitUrl: String = "",
     val liveKitTokenConfigured: Boolean = false,
     val liveKitState: LiveKitVoiceState = LiveKitVoiceState(),
+    val geminiLiveState: GeminiLiveVoiceState = GeminiLiveVoiceState(),
     val skills: List<AiSkill> = emptyList(),
     val downloadedModelIds: Set<String> = emptySet(),
     val activeLocalModelId: String? = null,
@@ -173,6 +177,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
     private val cloudClient = CloudAvatarClient()
     private val llamaEngine = LlamaEngine()
     private val liveKitManager = LiveKitVoiceManager(app)
+    private val geminiLiveManager = GeminiLiveManager()
     private val refVoiceStore = com.kvt.jarvis.voice.ReferenceVoiceStore(app)
     private val modelLoadInProgress = AtomicBoolean(false)
     private val geminiEngine = GeminiApiEngine(
@@ -276,6 +281,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
     init {
         loadActivePortrait()
         observeLiveKitState()
+        observeGeminiLiveState()
         _state.update {
             val savedRef = refVoiceStore.hasSample()
             it.copy(
@@ -298,6 +304,18 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(liveKitState = lk) }
                 // Animate avatar smoothly while remote LiveKit AI voice agent is speaking!
                 if (lk.remoteAgentSpeaking) {
+                    val pulse = TamilPhonemeMapper.buildTimeline("வணக்கம் உங்களுக்கு எப்படி உதவலாம்", 1.0f)
+                    syncEngine.startSpeech(pulse, 1400L)
+                }
+            }
+        }
+    }
+
+    private fun observeGeminiLiveState() {
+        viewModelScope.launch {
+            geminiLiveManager.state.collect { gl ->
+                _state.update { it.copy(geminiLiveState = gl) }
+                if (gl.status == GeminiLiveStatus.SPEAKING) {
                     val pulse = TamilPhonemeMapper.buildTimeline("வணக்கம் உங்களுக்கு எப்படி உதவலாம்", 1.0f)
                     syncEngine.startSpeech(pulse, 1400L)
                 }
@@ -356,6 +374,18 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun toggleVoiceListening() {
         try {
+            val gl = _state.value.geminiLiveState
+            if (gl.isActive) {
+                geminiLiveManager.toggleMute()
+                _state.update {
+                    it.copy(
+                        micMuted = !gl.muted,
+                        statusText = if (!gl.muted) "Gemini Live Mic Muted" else "Gemini Live Mic ON • Speak"
+                    )
+                }
+                return
+            }
+
             val lk = _state.value.liveKitState
             if (lk.status == LiveKitStatus.CONNECTED) {
                 liveKitManager.setMicrophoneEnabled(!lk.micEnabled)
@@ -447,6 +477,37 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                 liveKitTokenConfigured = false,
                 statusText = "LiveKit token cleared"
             )
+        }
+    }
+
+    // ---- Gemini Live Real-Time Voice controls (from jeshinjs/Jarvis_android_Assistant) ----
+
+    fun toggleGeminiLiveVoice(apiKeyDraft: String = "", voiceName: String = "Aoede") {
+        if (_state.value.geminiLiveState.isActive) {
+            geminiLiveManager.disconnect()
+            _state.update { it.copy(statusText = "Gemini Live voice disconnected") }
+            return
+        }
+        val cleanDraft = apiKeyDraft.trim()
+        if (cleanDraft.isNotEmpty()) {
+            settingsStore.saveGeminiApiKey(cleanDraft)
+            _state.update { it.copy(geminiApiKeyConfigured = true) }
+        }
+        val key = cleanDraft.ifEmpty { settingsStore.loadGeminiApiKey() }
+        if (key.isBlank()) {
+            _state.update { it.copy(statusText = "Enter your Gemini API key to start Live Voice") }
+            return
+        }
+        tts.stop()
+        stt.stop()
+        liveKitManager.disconnect()
+        syncEngine.stopSpeech()
+        geminiLiveManager.connect(key, voiceName)
+    }
+
+    fun toggleGeminiLiveMute() {
+        if (_state.value.geminiLiveState.isActive) {
+            geminiLiveManager.toggleMute()
         }
     }
 
@@ -1648,6 +1709,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
         stt.destroy()
         tts.close()
         liveKitManager.close()
+        geminiLiveManager.release()
         faceTracker.close()
         llamaEngine.unload()
         geminiEngine.unload()
