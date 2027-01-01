@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.*
@@ -410,11 +411,32 @@ fun ChatScreen(
                                         strokeWidth = 2.dp,
                                         color = JarvisColors.Cyan
                                     )
+                                    val label = when (state.aiState) {
+                                        com.kvt.jarvis.ai.AiState.LOADING_MODEL -> "Loading AI model… (${state.aiElapsedSeconds}s)"
+                                        com.kvt.jarvis.ai.AiState.GENERATING -> "Generating reply… (${state.aiElapsedSeconds}s)"
+                                        else -> "Thinking… (${state.aiElapsedSeconds}s)"
+                                    }
                                     Text(
-                                        "JARVIS யோசிக்கிறது… (${state.aiElapsedSeconds}s)",
+                                        label,
                                         color = JarvisColors.Cyan,
                                         style = MaterialTheme.typography.bodySmall
                                     )
+                                }
+                            }
+                        }
+                    } else if (state.lastFailedPrompt.isNotBlank() && state.aiState == com.kvt.jarvis.ai.AiState.ERROR) {
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                horizontalArrangement = Arrangement.Start
+                            ) {
+                                OutlinedButton(
+                                    onClick = { vm.retryLastPrompt() },
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Retry", style = MaterialTheme.typography.labelSmall)
                                 }
                             }
                         }

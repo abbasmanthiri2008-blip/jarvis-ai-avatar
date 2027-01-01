@@ -14,7 +14,7 @@ class GeminiApiEngineTest {
     @Test
     fun `interactions payload uses modern schema without deprecated sampling params`() {
         val json = GeminiApiEngine.buildInteractionRequest(
-            model = "gemini-helium",
+            model = GeminiApiEngine.DEFAULT_MODEL,
             prompt = "வணக்கம்!",
             systemInstruction = "Speak Tamil",
             previousInteractionId = "int_123",
@@ -23,7 +23,7 @@ class GeminiApiEngineTest {
             maxOutputTokens = 256
         )
         val obj = JSONObject(json)
-        assertEquals("gemini-helium", obj.getString("model"))
+        assertEquals("gemini-3.5-flash-lite", obj.getString("model"))
         assertEquals("int_123", obj.getString("previous_interaction_id"))
         assertEquals("Speak Tamil", obj.getString("system_instruction"))
         assertEquals("வணக்கம்!", obj.getString("input"))

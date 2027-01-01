@@ -147,7 +147,7 @@ fun ModelHubScreen(
                         Column(Modifier.weight(1f)) {
                             Text("Want 0 GB storage & fastest Tamil?", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                "Use Cloud Gemini API (gemini-helium / 3.5-flash-lite) with your AI Studio key.",
+                                "Use Cloud Gemini API (gemini-3.5-flash-lite / gemini-3.8-flash) with your AI Studio key.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = JarvisColors.TextSecondary
                             )

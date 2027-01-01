@@ -1,21 +1,23 @@
 package com.kvt.jarvis.ai
 
-import com.kvt.jarvis.avatar.AvatarExpression
 import com.kvt.jarvis.avatar.EmotionContextAnalyzer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 
 enum class AiProvider(val displayName: String, val shortLabel: String) {
     CLOUD_GEMINI("Cloud Gemini API (Fast Tamil + Vision)", "GEMINI"),
-    LOCAL_GEMMA("Local Gemma 2 (Offline .gguf)", "GEMMA")
+    LOCAL_GEMMA("Local Model (Offline .gguf)", "LOCAL")
 }
 
 data class GeminiModelOption(
@@ -27,29 +29,37 @@ data class GeminiModelOption(
 /**
  * Modern Gemini Interactions API client (v1 REST) over OkHttp.
  *
- * - Authenticates via `x-goog-api-key` header (never leaks API key in query strings).
- * - Uses the current Interactions API (`POST /v1/interactions`) without deprecated
- *   sampling parameters (`temperature`, `top_p`, `top_k`).
- * - Supports stateful multi-turn conversations via `previous_interaction_id`,
- *   optional front-camera JPEG image snapshots, and `[EMOTION:...]` avatar cues.
+ * - Authenticates via `x-goog-api-key` header (never leaks API key in query strings or logs).
+ * - Uses official documented Interactions API models (`gemini-3.5-flash-lite`, `gemini-3.8-flash`, `gemini-4-neon`).
+ * - Supports cancellation (`cancelActiveRequest()`), network-availability check, HTTP error classification
+ *   (401/403/404/429/5xx), and timeouts so calls never hang endlessly.
  */
 class GeminiApiEngine(
     private val apiKeyProvider: () -> String,
     private val modelProvider: () -> String,
+    private val networkAvailableProvider: () -> Boolean = { true },
     private val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(32, TimeUnit.SECONDS)
         .build()
 ) : AiEngine {
 
     @Volatile private var lastInteractionId: String? = null
     @Volatile private var lastModelUsed: String? = null
+    @Volatile private var activeCall: Call? = null
 
     override val isNativeRuntimeAvailable: Boolean = true
 
     override val isModelLoaded: Boolean
         get() = apiKeyProvider().isNotBlank()
+
+    fun cancelActiveRequest() {
+        try {
+            activeCall?.cancel()
+        } catch (_: Throwable) {}
+    }
 
     override suspend fun load(modelPath: String, contextSize: Int, threads: Int): Result<Unit> =
         if (apiKeyProvider().isNotBlank()) Result.success(Unit)
@@ -75,15 +85,29 @@ class GeminiApiEngine(
         userMoodHint: String? = null,
         imageJpegBytes: ByteArray? = null,
         skillInstructions: String = "",
-        webContext: String = ""
+        webContext: String = "",
+        onFirstToken: (() -> Unit)? = null
     ): Result<AiReply> = withContext(Dispatchers.IO) {
         val apiKey = apiKeyProvider().trim()
         if (apiKey.isEmpty()) {
+            JarvisDebugLog.w("Gemini request aborted: API key not configured")
             return@withContext Result.failure(
                 IllegalStateException("Gemini API key missing. Add it in System → AI Brain.")
             )
         }
-        val model = modelProvider().trim().ifEmpty { DEFAULT_MODEL }
+        if (!networkAvailableProvider()) {
+            JarvisDebugLog.w("Gemini request aborted: network unavailable")
+            return@withContext Result.failure(
+                IllegalStateException("Network unavailable. Check Wi-Fi or mobile data.")
+            )
+        }
+
+        val rawModel = modelProvider().trim()
+        // Automatically migrate legacy invalid default "gemini-helium" saved in older builds
+        val model = if (rawModel.isEmpty() || rawModel.equals("gemini-helium", ignoreCase = true)) {
+            DEFAULT_MODEL
+        } else rawModel
+
         if (lastModelUsed != null && lastModelUsed != model) {
             lastInteractionId = null
         }
@@ -97,7 +121,8 @@ class GeminiApiEngine(
             previousInteractionId = prevId,
             historyFallback = if (prevId == null) conversation else emptyList(),
             imageJpegBytes = imageJpegBytes,
-            maxOutputTokens = 120
+            maxOutputTokens = 256,
+            thinkingLevel = "minimal"
         )
 
         val request = Request.Builder()
@@ -107,45 +132,81 @@ class GeminiApiEngine(
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
 
+        val t0 = System.nanoTime()
+        JarvisDebugLog.i("Gemini inference started (model=$model, hasImage=${imageJpegBytes != null}, hasPrevId=${prevId != null})")
+
+        val call = http.newCall(request)
+        activeCall = call
         try {
-            http.newCall(request).execute().use { resp ->
+            call.execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
+                val ms = (System.nanoTime() - t0) / 1_000_000L
                 if (!resp.isSuccessful) {
                     val errDetail = extractErrorMessage(body)
-                    // If a stale previous_interaction_id expired, reset it cleanly for next turn
                     if (resp.code == 400 || resp.code == 404) {
                         lastInteractionId = null
                     }
+                    JarvisDebugLog.e("Gemini HTTP error code=${resp.code} model=$model dur=${ms}ms")
                     return@withContext Result.failure(
                         IllegalStateException(formatHttpError(resp.code, errDetail, model))
                     )
                 }
 
+                onFirstToken?.invoke()
                 val parsed = parseInteractionResponse(body)
                 lastInteractionId = parsed.interactionId ?: lastInteractionId
                 lastModelUsed = model
 
                 val rawText = parsed.outputText.trim()
                 if (rawText.isEmpty()) {
+                    JarvisDebugLog.w("Gemini returned empty output (model=$model, dur=${ms}ms)")
                     return@withContext Result.failure(
-                        IllegalStateException("Gemini returned an empty response.")
+                        IllegalStateException("Gemini returned an empty response. Please tap Retry.")
                     )
                 }
                 val emotion = EmotionContextAnalyzer.analyzeResponse(rawText)
-                val clean = EmotionContextAnalyzer.stripEmotionTag(rawText)
+                val clean = EmotionContextAnalyzer.stripEmotionTag(rawText).trim()
+                if (clean.isEmpty()) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Gemini returned an empty response after parsing.")
+                    )
+                }
+                JarvisDebugLog.i("Gemini inference completed (model=$model, dur=${ms}ms, chars=${clean.length})")
                 Result.success(AiReply(displayText = clean, emotion = emotion, rawText = rawText))
             }
+        } catch (e: SocketTimeoutException) {
+            JarvisDebugLog.e("Gemini timeout (model=$model)")
+            Result.failure(IllegalStateException("Gemini request timed out. Check connection and tap Retry.", e))
+        } catch (e: IOException) {
+            if (call.isCanceled()) {
+                JarvisDebugLog.i("Gemini request cancelled by user")
+                Result.failure(IllegalStateException("Generation stopped."))
+            } else {
+                JarvisDebugLog.e("Gemini network error: ${e.message}")
+                Result.failure(IllegalStateException("Network error: ${e.message ?: "unable to reach Gemini API"}", e))
+            }
         } catch (e: Exception) {
-            Result.failure(IllegalStateException("Network error: ${e.message ?: "unable to reach Gemini API"}", e))
+            JarvisDebugLog.e("Gemini unexpected error: ${e.message}")
+            Result.failure(IllegalStateException("Gemini error: ${e.message ?: "unknown"}", e))
+        } finally {
+            if (activeCall === call) activeCall = null
         }
     }
 
     suspend fun testConnection(apiKey: String, model: String): Result<String> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
-        val cleanModel = model.trim().ifEmpty { DEFAULT_MODEL }
+        val rawModel = model.trim()
+        val cleanModel = if (rawModel.isEmpty() || rawModel.equals("gemini-helium", ignoreCase = true)) {
+            DEFAULT_MODEL
+        } else rawModel
+
         if (cleanKey.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Enter a Gemini API key first."))
         }
+        if (!networkAvailableProvider()) {
+            return@withContext Result.failure(IllegalStateException("Network unavailable. Check Wi-Fi or mobile data."))
+        }
+
         val payload = buildInteractionRequest(
             model = cleanModel,
             prompt = "Reply with exactly: [EMOTION:HAPPY] வணக்கம்! Gemini தயாராக உள்ளது.",
@@ -153,7 +214,8 @@ class GeminiApiEngine(
             previousInteractionId = null,
             historyFallback = emptyList(),
             imageJpegBytes = null,
-            maxOutputTokens = 64
+            maxOutputTokens = 128,
+            thinkingLevel = "minimal"
         )
         val request = Request.Builder()
             .url(INTERACTIONS_ENDPOINT)
@@ -165,14 +227,21 @@ class GeminiApiEngine(
             http.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
+                    JarvisDebugLog.e("Gemini testConnection failed code=${resp.code} model=$cleanModel")
                     return@withContext Result.failure(
                         IllegalStateException(formatHttpError(resp.code, extractErrorMessage(body), cleanModel))
                     )
                 }
                 val parsed = parseInteractionResponse(body)
-                val clean = EmotionContextAnalyzer.stripEmotionTag(parsed.outputText)
+                val clean = EmotionContextAnalyzer.stripEmotionTag(parsed.outputText).trim()
+                if (clean.isEmpty()) {
+                    return@withContext Result.failure(IllegalStateException("Connected to $cleanModel, but response was empty."))
+                }
+                JarvisDebugLog.i("Gemini testConnection OK (model=$cleanModel)")
                 Result.success("Connected ($cleanModel): $clean")
             }
+        } catch (e: SocketTimeoutException) {
+            Result.failure(IllegalStateException("Connection timed out reaching Gemini API."))
         } catch (e: Exception) {
             Result.failure(IllegalStateException("Connection failed: ${e.message}"))
         }
@@ -183,6 +252,7 @@ class GeminiApiEngine(
     }
 
     override fun unload() {
+        cancelActiveRequest()
         resetConversation()
     }
 
@@ -193,18 +263,18 @@ class GeminiApiEngine(
 
     companion object {
         const val INTERACTIONS_ENDPOINT = "https://generativelanguage.googleapis.com/v1/interactions"
-        const val DEFAULT_MODEL = "gemini-helium"
+        const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
         val RECOMMENDED_MODELS = listOf(
             GeminiModelOption(
-                id = "gemini-helium",
-                label = "Gemini Helium",
-                description = "Recommended default — fast, smart, great Tamil"
-            ),
-            GeminiModelOption(
                 id = "gemini-3.5-flash-lite",
                 label = "Gemini 3.5 Flash-Lite",
-                description = "Fastest & lowest cost for everyday voice chat"
+                description = "Recommended default — fastest, lowest cost & great Tamil"
+            ),
+            GeminiModelOption(
+                id = "gemini-3.8-flash",
+                label = "Gemini 3.8 Flash",
+                description = "Balanced intelligence & fast voice latency"
             ),
             GeminiModelOption(
                 id = "gemini-4-neon",
@@ -246,7 +316,7 @@ class GeminiApiEngine(
 
         /**
          * Builds a modern Interactions API JSON payload (`POST /v1/interactions`).
-         * Uses `thinking_level: "low"` for fast Iron Man JARVIS latency and omits
+         * Uses `thinking_level: "minimal"` for fast JARVIS latency and omits
          * deprecated `temperature`, `top_p`, and `top_k` sampling fields.
          */
         fun buildInteractionRequest(
@@ -256,8 +326,8 @@ class GeminiApiEngine(
             previousInteractionId: String?,
             historyFallback: List<Pair<String, String>>,
             imageJpegBytes: ByteArray?,
-            maxOutputTokens: Int = 180,
-            thinkingLevel: String = "low"
+            maxOutputTokens: Int = 256,
+            thinkingLevel: String = "minimal"
         ): String {
             val fullPrompt = if (previousInteractionId == null && historyFallback.isNotEmpty()) {
                 buildString {
@@ -355,10 +425,11 @@ class GeminiApiEngine(
             body.take(180)
         }
 
-        private fun formatHttpError(code: Int, detail: String, model: String): String = when (code) {
-            401, 403 -> "Invalid or restricted Gemini API key (HTTP $code): $detail"
-            404 -> "Model '$model' not found (HTTP 404). Try 'gemini-helium' or 'gemini-3.5-flash-lite'."
-            429 -> "Rate limit reached (HTTP 429). Wait a moment and retry."
+        fun formatHttpError(code: Int, detail: String, model: String): String = when {
+            code == 401 || code == 403 -> "Invalid or restricted Gemini API key (HTTP $code): $detail"
+            code == 404 -> "Model '$model' not found (HTTP 404). Try 'gemini-3.5-flash-lite' or 'gemini-3.8-flash'."
+            code == 429 -> "Rate limit reached (HTTP 429). Wait a moment and tap Retry."
+            code in 500..599 -> "Gemini server error (HTTP $code). Please tap Retry shortly."
             else -> "Gemini API error HTTP $code: $detail"
         }
     }

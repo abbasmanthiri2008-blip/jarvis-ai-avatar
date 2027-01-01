@@ -46,7 +46,7 @@ class ModelDownloadManager(context: Context) {
 
     fun isDownloaded(spec: LocalModelSpec): Boolean {
         val f = modelFile(spec)
-        return f.exists() && f.length() > (spec.sizeBytes * 0.95).toLong()
+        return f.exists() && f.length() > (spec.sizeBytes * 0.95).toLong() && GgufValidator.hasValidMagic(f)
     }
 
     fun downloadedFileIds(): Set<String> =
@@ -157,12 +157,22 @@ class ModelDownloadManager(context: Context) {
                     out.flush()
                 }
 
+                val check = GgufValidator.validate(part)
+                if (check.isFailure) {
+                    val errMsg = check.exceptionOrNull()?.message ?: "Downloaded file is not a valid GGUF model."
+                    part.delete()
+                    JarvisDebugLog.e("Download validation failed for ${spec.id}: $errMsg")
+                    onProgress(ModelDownloadProgress(spec.id, 0L, spec.sizeBytes, 0.0, false, errMsg))
+                    return@withContext Result.failure(IllegalStateException(errMsg))
+                }
+
                 if (target.exists()) target.delete()
                 if (!part.renameTo(target)) {
                     part.copyTo(target, overwrite = true)
                     part.delete()
                 }
 
+                JarvisDebugLog.i("Download complete & verified GGUF: ${spec.fileName} (${target.length()} bytes)")
                 onProgress(ModelDownloadProgress(spec.id, target.length(), target.length(), 0.0, false))
                 Result.success(target)
             }

@@ -1,17 +1,25 @@
 package com.kvt.jarvis
 
 import android.app.Application
+import android.content.Context
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.kvt.jarvis.ai.AiProvider
+import com.kvt.jarvis.ai.AiState
 import com.kvt.jarvis.ai.GeminiApiEngine
+import com.kvt.jarvis.ai.GgufValidator
+import com.kvt.jarvis.ai.JarvisDebugLog
 import com.kvt.jarvis.ai.LlamaEngine
 import com.kvt.jarvis.ai.LocalModelSpec
 import com.kvt.jarvis.ai.ModelCatalog
 import com.kvt.jarvis.ai.ModelDownloadManager
 import com.kvt.jarvis.ai.ModelDownloadProgress
+import com.kvt.jarvis.ai.RequestOutcome
 import com.kvt.jarvis.ai.WebSearchTool
 import com.kvt.jarvis.automation.AutomationManager
 import com.kvt.jarvis.avatar.AvatarExpression
@@ -42,15 +50,19 @@ import com.kvt.jarvis.voice.LiveKitVoiceState
 import com.kvt.jarvis.voice.OnDeviceTamilStt
 import com.kvt.jarvis.voice.TamilTts
 import com.kvt.jarvis.voice.TtsVoiceInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class AiHealthStatus(val shortLabel: String) {
     ONLINE("AI ONLINE"),
@@ -107,6 +119,10 @@ data class JarvisUiState(
     val accelerationInfo: String = "Checking runtime…",
     val queuedRequestCount: Int = 0,
     val aiBusy: Boolean = false,
+    val aiState: AiState = AiState.IDLE,
+    val lastOutcome: RequestOutcome? = null,
+    val lastErrorMessage: String = "",
+    val lastFailedPrompt: String = "",
     val aiElapsedSeconds: Int = 0,
     val lastLatencyMs: Long = 0L,
     val lastReplyUsedWeb: Boolean = false,
@@ -134,10 +150,11 @@ data class JarvisUiState(
 
     val aiHealthStatus: AiHealthStatus
         get() = when {
+            aiState == AiState.LOADING_MODEL -> AiHealthStatus.WORKING
             aiBusy && queuedRequestCount > 0 -> AiHealthStatus.QUEUED
-            aiBusy -> AiHealthStatus.WORKING
-            syncDiagnostics.audioDurationMs > 0L -> AiHealthStatus.SPEAKING
-            aiErrorActive -> AiHealthStatus.ERROR
+            aiState == AiState.THINKING || aiState == AiState.GENERATING || aiBusy -> AiHealthStatus.WORKING
+            aiState == AiState.SPEAKING || syncDiagnostics.audioDurationMs > 0L -> AiHealthStatus.SPEAKING
+            aiState == AiState.ERROR || aiErrorActive -> AiHealthStatus.ERROR
             aiReady -> AiHealthStatus.ONLINE
             else -> AiHealthStatus.OFFLINE
         }
@@ -160,10 +177,21 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
     private val llamaEngine = LlamaEngine()
     private val liveKitManager = LiveKitVoiceManager(app)
     private val refVoiceStore = com.kvt.jarvis.voice.ReferenceVoiceStore(app)
+    private val modelLoadInProgress = AtomicBoolean(false)
     private val geminiEngine = GeminiApiEngine(
         apiKeyProvider = { settingsStore.loadGeminiApiKey() },
-        modelProvider = { _state.value.geminiModel }
+        modelProvider = { _state.value.geminiModel },
+        networkAvailableProvider = { isNetworkAvailable() }
     )
+
+    private fun isNetworkAvailable(): Boolean = try {
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val net = cm?.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    } catch (_: Throwable) {
+        true
+    }
 
     @Volatile private var latestCameraSnapshotJpeg: ByteArray? = null
     @Volatile private var latestCameraSnapshotTimeMs: Long = 0L
@@ -765,41 +793,122 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
         modelManager.cancelActiveDownload()
     }
 
+    private fun resolveDisplayName(uri: Uri): String? = try {
+        getApplication<Application>().contentResolver.query(
+            uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
     fun loadCatalogModel(spec: LocalModelSpec) {
-        val file = modelManager.modelFile(spec)
-        if (!file.exists()) {
-            _state.update { it.copy(statusText = "${spec.name} is not downloaded yet.") }
+        if (!modelLoadInProgress.compareAndSet(false, true)) {
+            _state.update { it.copy(statusText = "Another model is currently loading — please wait.") }
             return
         }
+        val file = modelManager.modelFile(spec)
+        val check = GgufValidator.validate(file)
+        if (check.isFailure) {
+            modelLoadInProgress.set(false)
+            val errMsg = check.exceptionOrNull()?.message ?: "${spec.name} is not downloaded yet."
+            JarvisDebugLog.w("loadCatalogModel rejected: $errMsg")
+            _state.update {
+                it.copy(
+                    aiState = AiState.ERROR,
+                    lastOutcome = RequestOutcome.ERROR,
+                    lastErrorMessage = errMsg,
+                    aiErrorActive = true,
+                    statusText = errMsg
+                )
+            }
+            return
+        }
+
         viewModelScope.launch {
-            _state.update { it.copy(aiBusy = true, statusText = "Loading ${spec.name} (${spec.quantization})…") }
-            inferenceQueue.enqueue {
-                val cfg = _state.value
-                llamaEngine.load(file.absolutePath, cfg.llmContextSize, cfg.llmThreads)
-            }.getOrElse { Result.failure(it) }.onSuccess {
-                llamaEngine.setTemplate(spec.template, spec.name)
-                settingsStore.saveAiProvider(AiProvider.LOCAL_GEMMA)
-                val accel = llamaEngine.getAccelerationInfo()
-                _state.update {
-                    it.copy(
-                        aiProvider = AiProvider.LOCAL_GEMMA,
-                        activeLocalModelId = spec.id,
-                        modelLoaded = true,
-                        modelLabel = spec.name,
-                        accelerationInfo = accel,
-                        statusText = "${spec.name} ready • Sequential mode"
-                    )
+            timerJob?.cancel()
+            _state.update {
+                it.copy(
+                    aiBusy = true,
+                    aiState = AiState.LOADING_MODEL,
+                    aiElapsedSeconds = 0,
+                    aiErrorActive = false,
+                    lastErrorMessage = "",
+                    statusText = "Loading ${spec.name} (${spec.quantization})…"
+                )
+            }
+            timerJob = viewModelScope.launch {
+                var sec = 0
+                while (_state.value.aiBusy) {
+                    kotlinx.coroutines.delay(1000L)
+                    sec++
+                    _state.update { it.copy(aiElapsedSeconds = sec) }
                 }
-            }.onFailure { err ->
+            }
+            JarvisDebugLog.i("loadCatalogModel started: ${spec.id} path=${file.absolutePath}")
+
+            try {
+                val res = withTimeout(MODEL_LOAD_TIMEOUT_MS) {
+                    inferenceQueue.enqueue {
+                        val cfg = _state.value
+                        llamaEngine.load(file.absolutePath, cfg.llmContextSize, cfg.llmThreads)
+                    }.getOrElse { Result.failure(it) }
+                }
+                res.onSuccess {
+                    llamaEngine.setTemplate(spec.template, spec.name)
+                    settingsStore.saveAiProvider(AiProvider.LOCAL_GEMMA)
+                    val accel = llamaEngine.getAccelerationInfo()
+                    JarvisDebugLog.i("loadCatalogModel READY: ${spec.name} ($accel)")
+                    _state.update {
+                        it.copy(
+                            aiProvider = AiProvider.LOCAL_GEMMA,
+                            activeLocalModelId = spec.id,
+                            modelLoaded = true,
+                            modelLabel = spec.name,
+                            aiState = AiState.READY,
+                            lastOutcome = RequestOutcome.SUCCESS,
+                            aiErrorActive = false,
+                            lastErrorMessage = "",
+                            accelerationInfo = accel,
+                            statusText = "${spec.name} ready • Sequential mode"
+                        )
+                    }
+                }.onFailure { err ->
+                    val msg = err.message ?: "Failed to load ${spec.name}"
+                    JarvisDebugLog.e("loadCatalogModel ERROR: $msg")
+                    _state.update {
+                        it.copy(
+                            modelLoaded = false,
+                            aiState = AiState.ERROR,
+                            lastOutcome = RequestOutcome.ERROR,
+                            aiErrorActive = true,
+                            lastErrorMessage = msg,
+                            accelerationInfo = llamaEngine.getAccelerationInfo(),
+                            statusText = msg
+                        )
+                    }
+                }
+            } catch (_: TimeoutCancellationException) {
+                llamaEngine.cancelGeneration()
+                val msg = "Timed out loading ${spec.name}. Try a smaller 4-bit model."
+                JarvisDebugLog.e("loadCatalogModel TIMEOUT: ${spec.id}")
                 _state.update {
                     it.copy(
                         modelLoaded = false,
-                        accelerationInfo = llamaEngine.getAccelerationInfo(),
-                        statusText = err.message ?: "Failed to load ${spec.name}"
+                        aiState = AiState.ERROR,
+                        lastOutcome = RequestOutcome.TIMEOUT,
+                        aiErrorActive = true,
+                        lastErrorMessage = msg,
+                        statusText = msg
                     )
                 }
+            } finally {
+                timerJob?.cancel()
+                timerJob = null
+                modelLoadInProgress.set(false)
+                _state.update { it.copy(aiBusy = inferenceQueue.isRunning.value, aiElapsedSeconds = 0) }
             }
-            _state.update { it.copy(aiBusy = inferenceQueue.isRunning.value) }
         }
     }
 
@@ -815,6 +924,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                 activeLocalModelId = if (wasActive) null else s.activeLocalModelId,
                 modelLoaded = if (wasActive) false else s.modelLoaded,
                 modelLabel = if (wasActive) "" else s.modelLabel,
+                aiState = if (wasActive) AiState.IDLE else s.aiState,
                 accelerationInfo = llamaEngine.getAccelerationInfo(),
                 statusText = "Deleted ${spec.name}"
             )
@@ -822,249 +932,424 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadGemmaModel(uri: Uri) {
+        if (!modelLoadInProgress.compareAndSet(false, true)) {
+            _state.update { it.copy(statusText = "Another model is currently loading — please wait.") }
+            return
+        }
         viewModelScope.launch {
-            _state.update { it.copy(aiBusy = true, statusText = "Copying GGUF model to private storage…") }
+            timerJob?.cancel()
+            _state.update {
+                it.copy(
+                    aiBusy = true,
+                    aiState = AiState.LOADING_MODEL,
+                    aiElapsedSeconds = 0,
+                    aiErrorActive = false,
+                    lastErrorMessage = "",
+                    statusText = "Importing & verifying GGUF model…"
+                )
+            }
+            timerJob = viewModelScope.launch {
+                var sec = 0
+                while (_state.value.aiBusy) {
+                    kotlinx.coroutines.delay(1000L)
+                    sec++
+                    _state.update { it.copy(aiElapsedSeconds = sec) }
+                }
+            }
             try {
+                // Preserve the original filename (e.g. Dolphin3.0-Llama3.2-3B-Q4_K_M.gguf) so
+                // prompt template inference selects ChatML/Llama3/Gemma accurately!
+                val displayName = GgufValidator.sanitizeFileName(resolveDisplayName(uri))
                 val modelFile = withContext(Dispatchers.IO) {
                     val dir = File(getApplication<Application>().filesDir, "models").apply { mkdirs() }
-                    val target = File(dir, "gemma-2-2b-it-Q4_K_M.gguf")
+                    val target = File(dir, displayName)
                     getApplication<Application>().contentResolver.openInputStream(uri).use { input ->
                         requireNotNull(input) { "Cannot open selected GGUF file" }
                         target.outputStream().buffered().use { output ->
                             input.buffered().copyTo(output, 1024 * 1024)
                         }
                     }
+                    val check = GgufValidator.validate(target)
+                    if (check.isFailure) {
+                        target.delete()
+                        throw check.exceptionOrNull()!!
+                    }
                     target
                 }
-                _state.update { it.copy(statusText = "Loading GGUF model…") }
-                inferenceQueue.enqueue {
-                    val cfg = _state.value
-                    llamaEngine.load(modelFile.absolutePath, cfg.llmContextSize, cfg.llmThreads)
-                }.getOrElse { Result.failure(it) }.onSuccess {
+                val detectedTemplate = ModelCatalog.inferTemplate(modelFile.name)
+                JarvisDebugLog.i("Imported GGUF verified: name=${modelFile.name} size=${modelFile.length()} template=$detectedTemplate")
+                _state.update { it.copy(statusText = "Loading ${modelFile.name} ($detectedTemplate)…") }
+
+                val loadRes = withTimeout(MODEL_LOAD_TIMEOUT_MS) {
+                    inferenceQueue.enqueue {
+                        val cfg = _state.value
+                        llamaEngine.load(modelFile.absolutePath, cfg.llmContextSize, cfg.llmThreads)
+                    }.getOrElse { Result.failure(it) }
+                }
+                loadRes.onSuccess {
+                    llamaEngine.setTemplate(detectedTemplate, modelFile.name)
                     settingsStore.saveAiProvider(AiProvider.LOCAL_GEMMA)
+                    val friendly = ModelCatalog.findByFileName(modelFile.name)?.name ?: modelFile.name
                     _state.update {
                         it.copy(
                             aiProvider = AiProvider.LOCAL_GEMMA,
                             modelLoaded = true,
-                            modelLabel = "Custom GGUF",
+                            modelLabel = friendly,
+                            aiState = AiState.READY,
+                            lastOutcome = RequestOutcome.SUCCESS,
+                            aiErrorActive = false,
+                            lastErrorMessage = "",
                             accelerationInfo = llamaEngine.getAccelerationInfo(),
-                            statusText = "Local AI ready"
+                            statusText = "$friendly ready"
                         )
                     }
                 }.onFailure { err ->
+                    val msg = err.message ?: "Could not load GGUF model"
+                    JarvisDebugLog.e("Imported model load failed: $msg")
                     _state.update {
                         it.copy(
                             modelLoaded = false,
                             modelLabel = "",
+                            aiState = AiState.ERROR,
+                            lastOutcome = RequestOutcome.ERROR,
+                            aiErrorActive = true,
+                            lastErrorMessage = msg,
                             accelerationInfo = llamaEngine.getAccelerationInfo(),
-                            statusText = err.message ?: "Could not load GGUF model"
+                            statusText = msg
                         )
                     }
                 }
+            } catch (_: TimeoutCancellationException) {
+                llamaEngine.cancelGeneration()
+                val msg = "Timed out loading imported GGUF model."
+                _state.update {
+                    it.copy(
+                        modelLoaded = false,
+                        aiState = AiState.ERROR,
+                        lastOutcome = RequestOutcome.TIMEOUT,
+                        aiErrorActive = true,
+                        lastErrorMessage = msg,
+                        statusText = msg
+                    )
+                }
             } catch (e: Exception) {
-                _state.update { it.copy(modelLoaded = false, statusText = "Model error: ${e.message}") }
+                val msg = e.message ?: "Failed to import GGUF model"
+                JarvisDebugLog.e("loadGemmaModel exception: $msg")
+                _state.update {
+                    it.copy(
+                        modelLoaded = false,
+                        aiState = AiState.ERROR,
+                        lastOutcome = RequestOutcome.ERROR,
+                        aiErrorActive = true,
+                        lastErrorMessage = msg,
+                        statusText = "Model error: $msg"
+                    )
+                }
             } finally {
-                _state.update { it.copy(aiBusy = inferenceQueue.isRunning.value) }
+                timerJob?.cancel()
+                timerJob = null
+                modelLoadInProgress.set(false)
+                _state.update { it.copy(aiBusy = inferenceQueue.isRunning.value, aiElapsedSeconds = 0) }
             }
         }
     }
 
     fun cancelGeneration() {
+        JarvisDebugLog.i("User cancelled active AI generation")
         llamaEngine.cancelGeneration()
+        geminiEngine.cancelActiveRequest()
         synchronized(queuedJobs) {
             queuedJobs.forEach { it.cancel() }
             queuedJobs.clear()
         }
         timerJob?.cancel()
         timerJob = null
+        val ready = _state.value.aiReady
         _state.update {
             it.copy(
                 aiBusy = false,
+                aiState = if (ready) AiState.READY else AiState.IDLE,
+                lastOutcome = RequestOutcome.CANCELLED,
                 aiElapsedSeconds = 0,
-                statusText = "Generation & queue stopped"
+                statusText = "Generation stopped"
             )
         }
+    }
+
+    fun retryLastPrompt() {
+        val last = _state.value.lastFailedPrompt.trim()
+        if (last.isEmpty()) return
+        JarvisDebugLog.i("Retrying last failed prompt")
+        _state.update { it.copy(lastFailedPrompt = "", lastErrorMessage = "", aiErrorActive = false) }
+        sendUserPrompt(last, speakReply = true)
     }
 
     fun sendUserPrompt(text: String, speakReply: Boolean = true) {
         val prompt = text.trim()
         if (prompt.isEmpty()) return
 
-        memory.addMessage("நீ", prompt, AvatarExpression.NEUTRAL)
-        _state.update {
-            it.copy(
-                messages = memory.getRecentMessages(),
-                aiBusy = true,
-                statusText = if (inferenceQueue.isRunning.value)
-                    "Queued sequentially behind active prompt…" else "JARVIS யோசிக்கிறது…"
-            )
+        val current = _state.value
+        // Prevent duplicate concurrent requests or sending while a model is loading
+        if (current.aiState == AiState.LOADING_MODEL) {
+            _state.update { it.copy(statusText = "Model is loading — please wait a moment.") }
+            return
         }
-        syncEngine.setExpression(AvatarExpression.THINKING, holdMs = 5000L)
-        _state.update { it.copy(activeExpression = AvatarExpression.THINKING) }
+        if (current.aiBusy || current.aiState == AiState.THINKING || current.aiState == AiState.GENERATING) {
+            JarvisDebugLog.w("Ignored duplicate send request while aiState=${current.aiState}")
+            _state.update { it.copy(statusText = "Still working on previous reply — tap Stop to cancel.") }
+            return
+        }
 
-        val snap = _state.value
-        val activeEngineReady = when (snap.aiProvider) {
+        val activeEngineReady = when (current.aiProvider) {
             AiProvider.CLOUD_GEMINI -> geminiEngine.isModelLoaded
             AiProvider.LOCAL_GEMMA -> llamaEngine.isModelLoaded
         }
 
         if (!activeEngineReady) {
-            val hint = if (snap.aiProvider == AiProvider.CLOUD_GEMINI) {
-                "Gemini API Key இன்னும் சேர்க்கப்படவில்லை. System → AI Brain பகுதியில் உங்கள் API Key-ஐ சேர்த்து 'Save & Test' அழுத்துங்கள்!"
+            memory.addMessage("நீ", prompt, AvatarExpression.NEUTRAL)
+            // Never silently switch to Cloud Gemini without explicit user permission.
+            val hint = if (current.aiProvider == AiProvider.CLOUD_GEMINI) {
+                "Gemini API key missing. Add it in System → AI Brain and tap Save & Test."
             } else {
-                "Models பக்கத்தில் ஒரு free model (எ.கா. Gemma 3 1B அல்லது Qwen 2.5 1.5B) download செய்து Load செய்யுங்கள்!"
+                LlamaEngine.MISSING_MODEL_MESSAGE
             }
+            JarvisDebugLog.w("Request blocked: provider=${current.aiProvider} not ready")
             val emo = AvatarExpression.THINKING
             memory.addMessage("JARVIS", hint, emo)
             _state.update {
                 it.copy(
                     messages = memory.getRecentMessages(),
                     aiBusy = false,
+                    aiState = AiState.ERROR,
+                    lastOutcome = RequestOutcome.ERROR,
+                    aiErrorActive = true,
+                    lastErrorMessage = hint,
+                    lastFailedPrompt = prompt,
                     aiElapsedSeconds = 0,
                     activeExpression = emo,
-                    statusText = if (snap.aiProvider == AiProvider.CLOUD_GEMINI)
-                        "Gemini key needed (System tab)" else "Select a model in Models tab"
+                    statusText = if (current.aiProvider == AiProvider.CLOUD_GEMINI)
+                        "Gemini key needed (System tab)" else "AI model not installed"
                 )
             }
             if (speakReply) speakWithAvatar(hint, emo)
             return
         }
 
+        memory.addMessage("நீ", prompt, AvatarExpression.NEUTRAL)
+        _state.update {
+            it.copy(
+                messages = memory.getRecentMessages(),
+                aiBusy = true,
+                aiState = AiState.THINKING,
+                aiElapsedSeconds = 0,
+                aiErrorActive = false,
+                lastErrorMessage = "",
+                lastFailedPrompt = "",
+                statusText = "Thinking…"
+            )
+        }
+        syncEngine.setExpression(AvatarExpression.THINKING, holdMs = 5000L)
+        _state.update { it.copy(activeExpression = AvatarExpression.THINKING) }
+
+        val timeoutMs = if (current.aiProvider == AiProvider.CLOUD_GEMINI) {
+            CLOUD_REQUEST_TIMEOUT_MS
+        } else {
+            LOCAL_REQUEST_TIMEOUT_MS
+        }
+
         lateinit var job: kotlinx.coroutines.Job
         job = viewModelScope.launch {
-            val qRes = inferenceQueue.enqueue {
-                // Start elapsed timer only once this prompt actually holds the execution slot
-                timerJob?.cancel()
-                _state.update { it.copy(aiBusy = true, aiElapsedSeconds = 0, statusText = "JARVIS யோசிக்கிறது…") }
-                timerJob = viewModelScope.launch {
-                    var sec = 0
-                    while (_state.value.aiBusy) {
-                        kotlinx.coroutines.delay(1000L)
-                        sec++
-                        _state.update { it.copy(aiElapsedSeconds = sec) }
-                    }
+            val t0Ns = System.nanoTime()
+            JarvisDebugLog.i("AI request started (provider=${current.aiProvider}, timeoutMs=$timeoutMs)")
+
+            timerJob?.cancel()
+            timerJob = viewModelScope.launch {
+                var sec = 0
+                while (_state.value.aiBusy) {
+                    kotlinx.coroutines.delay(1000L)
+                    sec++
+                    _state.update { it.copy(aiElapsedSeconds = sec) }
                 }
+            }
 
-                try {
-                    val historyPairs = _state.value.messages
-                        .dropLast(1)
-                        .windowed(size = 2, step = 1)
-                        .filter { it[0].role == "நீ" && it[1].role == "JARVIS" }
-                        .map { it[0].text to it[1].text }
-                    val facts = _state.value.memoryFacts.map { it.content }
-                    val skillInstructions = SkillPromptComposer.composeInstructions(_state.value.skills)
-                    val userCtx = _state.value.userVisualContext
-                    val userMood = if (userCtx.faceDetected) {
-                        when {
-                            userCtx.smileScore > 0.5f -> "smiling"
-                            userCtx.surpriseScore > 0.55f -> "surprised"
-                            userCtx.frownScore > 0.5f -> "concerned"
-                            else -> "neutral"
-                        }
-                    } else null
+            try {
+                val qRes = withTimeout(timeoutMs) {
+                    inferenceQueue.enqueue {
+                        val historyPairs = _state.value.messages
+                            .dropLast(1)
+                            .windowed(size = 2, step = 1)
+                            .filter { it[0].role == "நீ" && it[1].role == "JARVIS" }
+                            .map { it[0].text to it[1].text }
+                        val facts = _state.value.memoryFacts.map { it.content }
+                        val skillInstructions = SkillPromptComposer.composeInstructions(_state.value.skills)
+                        val userCtx = _state.value.userVisualContext
+                        val userMood = if (userCtx.faceDetected) {
+                            when {
+                                userCtx.smileScore > 0.5f -> "smiling"
+                                userCtx.surpriseScore > 0.55f -> "surprised"
+                                userCtx.frownScore > 0.5f -> "concerned"
+                                else -> "neutral"
+                            }
+                        } else null
 
-                    var webContext = ""
-                    var searchedWeb = false
-                    val allowWeb = _state.value.offlineWebAccessEnabled ||
-                        prompt.startsWith("/web ", ignoreCase = true) ||
-                        prompt.startsWith("/google ", ignoreCase = true)
-                    if (allowWeb && WebSearchTool.shouldSearch(prompt)) {
-                        _state.update { it.copy(statusText = "Searching Google…") }
-                        webSearchTool.search(prompt, maxResults = 3).onSuccess { results ->
-                            if (results.isNotEmpty()) {
-                                webContext = WebSearchTool.formatSnippetsForPrompt(results)
-                                searchedWeb = true
+                        var webContext = ""
+                        var searchedWeb = false
+                        val allowWeb = _state.value.offlineWebAccessEnabled ||
+                            prompt.startsWith("/web ", ignoreCase = true) ||
+                            prompt.startsWith("/google ", ignoreCase = true)
+                        if (allowWeb && WebSearchTool.shouldSearch(prompt)) {
+                            _state.update { it.copy(statusText = "Searching Google…") }
+                            webSearchTool.search(prompt, maxResults = 3).onSuccess { results ->
+                                if (results.isNotEmpty()) {
+                                    webContext = WebSearchTool.formatSnippetsForPrompt(results)
+                                    searchedWeb = true
+                                }
                             }
                         }
-                    }
 
-                    val t0Ns = System.nanoTime()
-                    val cleanPrompt = WebSearchTool.stripPrefix(prompt)
-                    val replyRes = when (_state.value.aiProvider) {
-                        AiProvider.CLOUD_GEMINI -> {
-                            val nowMs = System.nanoTime() / 1_000_000L
-                            val freshImg = if (_state.value.geminiVisionEnabled &&
-                                _state.value.settings.enableUserCameraContext &&
-                                latestCameraSnapshotJpeg != null &&
-                                (nowMs - latestCameraSnapshotTimeMs) < 3500L
-                            ) latestCameraSnapshotJpeg else null
+                        val onFirstToken: () -> Unit = {
+                            _state.update {
+                                if (it.aiState == AiState.THINKING) {
+                                    it.copy(aiState = AiState.GENERATING, statusText = "Generating reply…")
+                                } else it
+                            }
+                        }
 
-                            geminiEngine.replyWithImage(
-                                prompt = cleanPrompt,
-                                conversation = historyPairs,
-                                memoryFacts = facts,
-                                userMoodHint = userMood,
-                                imageJpegBytes = freshImg,
-                                skillInstructions = skillInstructions,
-                                webContext = webContext
-                            )
+                        val cleanPrompt = WebSearchTool.stripPrefix(prompt)
+                        val replyRes = when (_state.value.aiProvider) {
+                            AiProvider.CLOUD_GEMINI -> {
+                                val nowMs = System.nanoTime() / 1_000_000L
+                                val freshImg = if (_state.value.geminiVisionEnabled &&
+                                    _state.value.settings.enableUserCameraContext &&
+                                    latestCameraSnapshotJpeg != null &&
+                                    (nowMs - latestCameraSnapshotTimeMs) < 3500L
+                                ) latestCameraSnapshotJpeg else null
+
+                                geminiEngine.replyWithImage(
+                                    prompt = cleanPrompt,
+                                    conversation = historyPairs,
+                                    memoryFacts = facts,
+                                    userMoodHint = userMood,
+                                    imageJpegBytes = freshImg,
+                                    skillInstructions = skillInstructions,
+                                    webContext = webContext,
+                                    onFirstToken = onFirstToken
+                                )
+                            }
+                            AiProvider.LOCAL_GEMMA -> {
+                                llamaEngine.replyWithContext(
+                                    prompt = cleanPrompt,
+                                    conversation = historyPairs,
+                                    memoryFacts = facts,
+                                    userMoodHint = userMood,
+                                    skillInstructions = skillInstructions,
+                                    webContext = webContext,
+                                    onFirstToken = onFirstToken
+                                )
+                            }
                         }
-                        AiProvider.LOCAL_GEMMA -> {
-                            llamaEngine.replyWithContext(
-                                prompt = cleanPrompt,
-                                conversation = historyPairs,
-                                memoryFacts = facts,
-                                userMoodHint = userMood,
-                                skillInstructions = skillInstructions,
-                                webContext = webContext
-                            )
-                        }
+                        val elapsedMs = (System.nanoTime() - t0Ns) / 1_000_000L
+                        Triple(replyRes, searchedWeb, elapsedMs)
                     }
-                    val elapsedMs = (System.nanoTime() - t0Ns) / 1_000_000L
-                    Triple(replyRes, searchedWeb, elapsedMs)
-                } finally {
-                    timerJob?.cancel()
-                    timerJob = null
                 }
-            }
 
-            synchronized(queuedJobs) { queuedJobs.remove(job) }
-
-            qRes.onSuccess { (replyRes, searchedWeb, elapsedMs) ->
-                replyRes.onSuccess { reply ->
-                    val finalText = reply.displayText.trim().ifEmpty {
-                        "சரி சார், மீண்டும் ஒருமுறை தெளிவாகச் சொல்லுங்கள்."
-                    }
-                    memory.addMessage("JARVIS", finalText, reply.emotion)
-                    val secText = "${"%.1f".format(elapsedMs / 1000.0)}s"
-                    val badge = if (searchedWeb) " • Google" else ""
-                    _state.update {
-                        it.copy(
-                            messages = memory.getRecentMessages(),
-                            activeExpression = reply.emotion,
-                            lastLatencyMs = elapsedMs,
-                            lastReplyUsedWeb = searchedWeb,
-                            aiErrorActive = false,
-                            statusText = "${it.aiProvider.shortLabel}$badge • $secText • ${reply.emotion.displayName}"
+                qRes.onSuccess { (replyRes, searchedWeb, elapsedMs) ->
+                    replyRes.onSuccess { reply ->
+                        val finalText = reply.displayText.trim()
+                        if (finalText.isEmpty()) {
+                            handleInferenceError(
+                                prompt = prompt,
+                                outcome = RequestOutcome.ERROR,
+                                errorText = "Model returned an empty response. Tap Retry or try a different model."
+                            )
+                        } else {
+                            JarvisDebugLog.i("AI request SUCCESS (dur=${elapsedMs}ms, web=$searchedWeb, chars=${finalText.length})")
+                            memory.addMessage("JARVIS", finalText, reply.emotion)
+                            val secText = "${"%.1f".format(elapsedMs / 1000.0)}s"
+                            val badge = if (searchedWeb) " • Google" else ""
+                            _state.update {
+                                it.copy(
+                                    messages = memory.getRecentMessages(),
+                                    activeExpression = reply.emotion,
+                                    lastLatencyMs = elapsedMs,
+                                    lastReplyUsedWeb = searchedWeb,
+                                    aiState = AiState.READY,
+                                    lastOutcome = RequestOutcome.SUCCESS,
+                                    aiErrorActive = false,
+                                    lastErrorMessage = "",
+                                    lastFailedPrompt = "",
+                                    statusText = "${it.aiProvider.shortLabel}$badge • $secText • ${reply.emotion.displayName}"
+                                )
+                            }
+                            if (speakReply) speakWithAvatar(finalText, reply.emotion)
+                        }
+                    }.onFailure { err ->
+                        val stopped = err.message?.contains("stopped", ignoreCase = true) == true
+                        handleInferenceError(
+                            prompt = prompt,
+                            outcome = if (stopped) RequestOutcome.CANCELLED else RequestOutcome.ERROR,
+                            errorText = if (stopped) "Generation stopped." else (err.message ?: "Unknown AI error")
                         )
                     }
-                    if (speakReply) speakWithAvatar(finalText, reply.emotion)
-                }.onFailure { err ->
-                    val stopped = err.message?.contains("stopped", ignoreCase = true) == true
-                    val msg = if (stopped) "நிறுத்தப்பட்டது சார்." else "பிழை: ${err.message}"
-                    memory.addMessage("JARVIS", msg, AvatarExpression.SAD)
-                    _state.update {
-                        it.copy(
-                            messages = memory.getRecentMessages(),
-                            activeExpression = AvatarExpression.SAD,
-                            aiErrorActive = !stopped,
-                            statusText = if (stopped) "Generation stopped" else "AI error — check System → Health Check"
+                }.onFailure { queueErr ->
+                    if (queueErr !is CancellationException) {
+                        handleInferenceError(
+                            prompt = prompt,
+                            outcome = RequestOutcome.ERROR,
+                            errorText = queueErr.message ?: "Inference queue failed"
                         )
                     }
-                    syncEngine.setExpression(AvatarExpression.SAD, holdMs = 3000L)
                 }
-            }.onFailure { queueErr ->
-                if (queueErr !is kotlinx.coroutines.CancellationException) {
-                    _state.update {
-                        it.copy(statusText = queueErr.message ?: "Request cancelled")
-                    }
+            } catch (_: TimeoutCancellationException) {
+                llamaEngine.cancelGeneration()
+                geminiEngine.cancelActiveRequest()
+                JarvisDebugLog.e("AI request TIMEOUT after ${timeoutMs}ms (provider=${current.aiProvider})")
+                handleInferenceError(
+                    prompt = prompt,
+                    outcome = RequestOutcome.TIMEOUT,
+                    errorText = "Request timed out after ${timeoutMs / 1000}s. Tap Retry or choose a faster 0.5B–1.7B model."
+                )
+            } catch (_: CancellationException) {
+                JarvisDebugLog.i("AI request coroutine cancelled")
+                _state.update {
+                    it.copy(
+                        aiState = if (it.aiReady) AiState.READY else AiState.IDLE,
+                        lastOutcome = RequestOutcome.CANCELLED,
+                        statusText = "Generation stopped"
+                    )
                 }
+            } finally {
+                synchronized(queuedJobs) { queuedJobs.remove(job) }
+                timerJob?.cancel()
+                timerJob = null
+                _state.update { it.copy(aiBusy = false, aiElapsedSeconds = 0) }
             }
-
-            val stillBusy = inferenceQueue.isRunning.value || inferenceQueue.currentPendingCount() > 0
-            _state.update { it.copy(aiBusy = stillBusy, aiElapsedSeconds = if (stillBusy) it.aiElapsedSeconds else 0) }
         }
         synchronized(queuedJobs) { queuedJobs.add(job) }
+    }
+
+    private fun handleInferenceError(prompt: String, outcome: RequestOutcome, errorText: String) {
+        val isCancel = outcome == RequestOutcome.CANCELLED
+        val bubbleText = if (isCancel) "நிறுத்தப்பட்டது சார்." else "Error: $errorText"
+        JarvisDebugLog.e("AI request ended: outcome=$outcome error=$errorText")
+        memory.addMessage("JARVIS", bubbleText, AvatarExpression.SAD)
+        _state.update {
+            it.copy(
+                messages = memory.getRecentMessages(),
+                activeExpression = AvatarExpression.SAD,
+                aiState = if (isCancel) (if (it.aiReady) AiState.READY else AiState.IDLE) else AiState.ERROR,
+                lastOutcome = outcome,
+                aiErrorActive = !isCancel,
+                lastErrorMessage = if (isCancel) "" else errorText,
+                lastFailedPrompt = if (isCancel) "" else prompt,
+                statusText = when (outcome) {
+                    RequestOutcome.TIMEOUT -> "Timed out — tap Retry"
+                    RequestOutcome.CANCELLED -> "Generation stopped"
+                    else -> "AI error — tap Retry"
+                }
+            )
+        }
+        syncEngine.setExpression(AvatarExpression.SAD, holdMs = 3000L)
     }
 
     fun speakWithAvatar(text: String, explicitEmotion: AvatarExpression? = null) {
@@ -1082,6 +1367,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
         syncEngine.setExpression(emotion, holdMs = estDurationMs + 1600L)
         _state.update {
             it.copy(
+                aiState = AiState.SPEAKING,
                 activeExpression = emotion,
                 lastSpokenCaption = clean,
                 statusText = "Speaking (${emotion.displayName}) • Tamil Lip-Sync"
@@ -1101,7 +1387,12 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                 },
                 onDone = {
                     syncEngine.stopSpeech()
-                    _state.update { it.copy(statusText = "Ready") }
+                    _state.update {
+                        it.copy(
+                            aiState = if (it.aiReady) AiState.READY else AiState.IDLE,
+                            statusText = "Ready"
+                        )
+                    }
                 }
             )
         } else {
@@ -1117,7 +1408,12 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
     fun stopSpeaking() {
         tts.stop()
         syncEngine.stopSpeech()
-        _state.update { it.copy(statusText = "Speech stopped") }
+        _state.update {
+            it.copy(
+                aiState = if (it.aiReady) AiState.READY else AiState.IDLE,
+                statusText = "Speech stopped"
+            )
+        }
     }
 
     fun addMemoryFact(text: String) {
@@ -1328,6 +1624,10 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
+        const val MODEL_LOAD_TIMEOUT_MS = 120_000L
+        const val LOCAL_REQUEST_TIMEOUT_MS = 90_000L
+        const val CLOUD_REQUEST_TIMEOUT_MS = 35_000L
+
         private fun buildModelLabel(
             provider: AiProvider,
             geminiKeyReady: Boolean,
