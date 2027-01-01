@@ -25,11 +25,13 @@ class ModelCatalogTest {
     fun `template inference matches model family names`() {
         assertEquals(PromptTemplate.GEMMA, ModelCatalog.inferTemplate("gemma-3-1b-it-Q4_K_M.gguf"))
         assertEquals(PromptTemplate.CHATML, ModelCatalog.inferTemplate("Qwen2.5-1.5B-Instruct-Q4_K_M.gguf"))
+        assertEquals(PromptTemplate.QWEN3, ModelCatalog.inferTemplate("Qwen3-0.6B-Q4_K_M.gguf"))
         assertEquals(PromptTemplate.CHATML, ModelCatalog.inferTemplate("Dolphin3.0-Llama3.2-3B-Q4_K_M.gguf"))
-        assertEquals(PromptTemplate.CHATML, ModelCatalog.inferTemplate("LiquidAI_LFM2.5-1.2B-Instruct-Q4_K_M.gguf"))
-        assertEquals(PromptTemplate.CHATML, ModelCatalog.inferTemplate("DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf"))
+        assertEquals(PromptTemplate.CHATML_SOT, ModelCatalog.inferTemplate("LiquidAI_LFM2.5-1.2B-Instruct-Q4_K_M.gguf"))
+        assertEquals(PromptTemplate.DEEPSEEK, ModelCatalog.inferTemplate("DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf"))
         assertEquals(PromptTemplate.LLAMA3, ModelCatalog.inferTemplate("Llama-3.2-3B-Instruct-Q4_K_M.gguf"))
         assertEquals(PromptTemplate.PHI3, ModelCatalog.inferTemplate("Phi-3.5-mini-instruct-Q4_K_M.gguf"))
         assertEquals(PromptTemplate.TINYLLAMA, ModelCatalog.inferTemplate("tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf"))
+        assertEquals(PromptTemplate.DEFAULT_TEMPLATE, ModelCatalog.inferTemplate("custom-unknown-model.gguf"))
     }
 }

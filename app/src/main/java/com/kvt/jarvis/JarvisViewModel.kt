@@ -1066,6 +1066,9 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
+        val reqId = UUID.randomUUID().toString().take(8)
+        JarvisDebugLog.i("[req=$reqId] REQUEST_RECEIVED provider=${current.aiProvider}")
+
         val activeEngineReady = when (current.aiProvider) {
             AiProvider.CLOUD_GEMINI -> geminiEngine.isModelLoaded
             AiProvider.LOCAL_GEMMA -> llamaEngine.isModelLoaded
@@ -1079,7 +1082,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 LlamaEngine.MISSING_MODEL_MESSAGE
             }
-            JarvisDebugLog.w("Request blocked: provider=${current.aiProvider} not ready")
+            JarvisDebugLog.w("[req=$reqId] MODEL_NOT_READY provider=${current.aiProvider}")
             val emo = AvatarExpression.THINKING
             memory.addMessage("JARVIS", hint, emo)
             _state.update {
@@ -1098,10 +1101,12 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                         "Gemini key needed (System tab)" else "AI model not installed"
                 )
             }
+            JarvisDebugLog.i("[req=$reqId] UI_STATE_RESET aiState=ERROR aiBusy=false")
             if (speakReply) speakWithAvatar(hint, emo)
             return
         }
 
+        JarvisDebugLog.i("[req=$reqId] MODEL_READY provider=${current.aiProvider} model=${current.modelLabel}")
         memory.addMessage("நீ", prompt, AvatarExpression.NEUTRAL)
         _state.update {
             it.copy(
@@ -1128,7 +1133,6 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
         lateinit var job: kotlinx.coroutines.Job
         job = viewModelScope.launch {
             val t0Ns = System.nanoTime()
-            JarvisDebugLog.i("AI request started (provider=${current.aiProvider}, timeoutMs=$timeoutMs)")
 
             timerJob?.cancel()
             timerJob = viewModelScope.launch {
@@ -1234,6 +1238,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                                     userMoodHint = userMood,
                                     skillInstructions = skillInstructions,
                                     webContext = webContext,
+                                    requestId = reqId,
                                     onFirstToken = onFirstToken,
                                     onToken = onToken
                                 )
@@ -1254,7 +1259,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                                 errorText = "Model returned an empty response. Tap Retry or try a different model."
                             )
                         } else {
-                            JarvisDebugLog.i("AI request SUCCESS (dur=${elapsedMs}ms, web=$searchedWeb, chars=${finalText.length})")
+                            JarvisDebugLog.i("[req=$reqId] RESPONSE_DELIVERED dur=${elapsedMs}ms web=$searchedWeb chars=${finalText.length}")
                             memory.addMessage("JARVIS", finalText, reply.emotion)
                             val secText = "${"%.1f".format(elapsedMs / 1000.0)}s"
                             val badge = if (searchedWeb) " • DDG" else ""
@@ -1295,14 +1300,14 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
             } catch (_: TimeoutCancellationException) {
                 llamaEngine.cancelGeneration()
                 geminiEngine.cancelActiveRequest()
-                JarvisDebugLog.e("AI request TIMEOUT after ${timeoutMs}ms (provider=${current.aiProvider})")
+                JarvisDebugLog.e("[req=$reqId] TIMEOUT after ${timeoutMs}ms (provider=${current.aiProvider})")
                 handleInferenceError(
                     prompt = prompt,
                     outcome = RequestOutcome.TIMEOUT,
                     errorText = "Request timed out after ${timeoutMs / 1000}s. Tap Retry or choose a faster 0.5B–1.7B model."
                 )
             } catch (_: CancellationException) {
-                JarvisDebugLog.i("AI request coroutine cancelled")
+                JarvisDebugLog.i("[req=$reqId] CANCELLED")
                 _state.update {
                     it.copy(
                         streamingReply = "",
@@ -1316,6 +1321,7 @@ class JarvisViewModel(app: Application) : AndroidViewModel(app) {
                 timerJob?.cancel()
                 timerJob = null
                 _state.update { it.copy(aiBusy = false, streamingReply = "", aiElapsedSeconds = 0) }
+                JarvisDebugLog.i("[req=$reqId] UI_STATE_RESET aiState=${_state.value.aiState} aiBusy=false")
             }
         }
         synchronized(queuedJobs) { queuedJobs.add(job) }

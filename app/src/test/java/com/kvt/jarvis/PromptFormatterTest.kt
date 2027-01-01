@@ -28,6 +28,19 @@ class PromptFormatterTest {
         val phi = PromptFormatter.format(PromptTemplate.PHI3, sys, hist, "2+2?")
         assertTrue(phi.contains("<|system|>"))
         assertTrue(phi.endsWith("<|assistant|>\n"))
+
+        val ds = PromptFormatter.format(PromptTemplate.DEEPSEEK, sys, hist, "2+2?")
+        assertTrue(ds.startsWith("<｜begin▁of▁sentence｜>"))
+        assertTrue(ds.endsWith("<｜User｜>2+2?<｜Assistant｜><think>\n\n</think>\n\n"))
+
+        val lfm = PromptFormatter.format(PromptTemplate.CHATML_SOT, sys, hist, "Hi")
+        assertTrue(lfm.startsWith("<|startoftext|><|im_start|>system"))
+
+        val q3 = PromptFormatter.format(PromptTemplate.QWEN3, sys, hist, "Hi")
+        assertTrue(q3.endsWith("<|im_start|>assistant\n<think>\n\n</think>\n\n"))
+
+        val def = PromptFormatter.format(PromptTemplate.DEFAULT_TEMPLATE, sys, hist, "Hi")
+        assertTrue(def.endsWith("User: Hi\nAssistant: "))
     }
 
     @Test
@@ -37,6 +50,7 @@ class PromptFormatterTest {
         assertEquals("Hello", PromptFormatter.cleanOutput("<think>internal reasoning</think>Hello<|eot_id|>"))
         assertEquals("", PromptFormatter.cleanOutput("<think>cut off mid thought"))
         assertEquals("Hi there!", PromptFormatter.cleanOutput("JARVIS: [EMOTION:NEUTRAL] Hi there!<|end_of_text|>"))
+        assertEquals("4", PromptFormatter.cleanOutput("4<｜end▁of▁sentence｜>"))
     }
 
     @Test

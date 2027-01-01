@@ -18,7 +18,10 @@ object PromptFormatter {
         "<|im_start|>",
         "<|user|>",
         "<|assistant|>",
-        "<|system|>"
+        "<|system|>",
+        "<｜end▁of▁sentence｜>",
+        "<｜User｜>",
+        "<｜Assistant｜>"
     )
 
     private val closedThinkRegex = Regex("""<think>.*?</think>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
@@ -94,6 +97,25 @@ object PromptFormatter {
                 append("<|im_start|>user\n").append(userText).append("<|im_end|>\n")
                 append("<|im_start|>assistant\n")
             }
+            PromptTemplate.QWEN3 -> buildString {
+                append("<|im_start|>system\n").append(systemPrompt).append("<|im_end|>\n")
+                recent.forEach { (u, a) ->
+                    append("<|im_start|>user\n").append(u).append("<|im_end|>\n")
+                    append("<|im_start|>assistant\n").append(a).append("<|im_end|>\n")
+                }
+                append("<|im_start|>user\n").append(userText).append("<|im_end|>\n")
+                // Official Qwen 3 no-think prefill: prevents hidden <think> blocks from exhausting mobile token budgets
+                append("<|im_start|>assistant\n<think>\n\n</think>\n\n")
+            }
+            PromptTemplate.CHATML_SOT -> buildString {
+                append("<|startoftext|><|im_start|>system\n").append(systemPrompt).append("<|im_end|>\n")
+                recent.forEach { (u, a) ->
+                    append("<|im_start|>user\n").append(u).append("<|im_end|>\n")
+                    append("<|im_start|>assistant\n").append(a).append("<|im_end|>\n")
+                }
+                append("<|im_start|>user\n").append(userText).append("<|im_end|>\n")
+                append("<|im_start|>assistant\n")
+            }
             PromptTemplate.LLAMA3 -> buildString {
                 append("<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n")
                 append(systemPrompt).append("<|eot_id|>")
@@ -121,6 +143,21 @@ object PromptFormatter {
                 }
                 append("<|user|>\n").append(userText).append("</s>\n")
                 append("<|assistant|>\n")
+            }
+            PromptTemplate.DEEPSEEK -> buildString {
+                append("<｜begin▁of▁sentence｜>").append(systemPrompt)
+                recent.forEach { (u, a) ->
+                    append("<｜User｜>").append(u).append("<｜Assistant｜>").append(a).append("<｜end▁of▁sentence｜>")
+                }
+                // Prefill empty think block so DeepSeek R1 answers directly instead of exhausting mobile token budget
+                append("<｜User｜>").append(userText).append("<｜Assistant｜><think>\n\n</think>\n\n")
+            }
+            PromptTemplate.DEFAULT_TEMPLATE -> buildString {
+                append(systemPrompt).append("\n\n")
+                recent.forEach { (u, a) ->
+                    append("User: ").append(u).append("\nAssistant: ").append(a).append("\n")
+                }
+                append("User: ").append(userText).append("\nAssistant: ")
             }
         }
     }

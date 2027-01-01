@@ -1,11 +1,15 @@
 package com.kvt.jarvis.ai
 
 enum class PromptTemplate {
-    GEMMA,      // <start_of_turn>user ... <end_of_turn>
-    CHATML,     // <|im_start|>system ... <|im_end|> (Qwen 2.5, SmolLM2)
-    LLAMA3,     // <|begin_of_text|><|start_header_id|>...<|eot_id|>
-    PHI3,       // <|system|>...<|end|><|user|>...<|end|><|assistant|>
-    TINYLLAMA   // <|system|>\n...</s>\n<|user|>\n...</s>\n<|assistant|>\n
+    GEMMA,            // <bos><start_of_turn>user ... <end_of_turn>
+    CHATML,           // <|im_start|>system ... <|im_end|> (Qwen 2.5, SmolLM2, Dolphin 3.0)
+    QWEN3,            // ChatML + empty <think>\n\n</think>\n\n prefill (disables hidden thought exhaustion)
+    CHATML_SOT,       // <|startoftext|><|im_start|>system ... <|im_end|> (Liquid AI LFM 2.5)
+    LLAMA3,           // <|begin_of_text|><|start_header_id|>...<|eot_id|>
+    PHI3,             // <|system|>...<|end|><|user|>...<|end|><|assistant|>
+    TINYLLAMA,        // <|system|>\n...</s>\n<|user|>\n...</s>\n<|assistant|>\n
+    DEEPSEEK,         // <｜begin▁of▁sentence｜>...<｜User｜>...<｜Assistant｜>
+    DEFAULT_TEMPLATE  // Safe plain-text fallback for unknown custom GGUF models
 }
 
 data class LocalModelSpec(
@@ -224,7 +228,7 @@ object ModelCatalog {
             badge = "FASTEST MULTILINGUAL",
             description = "Next-gen Qwen 3 in just 378 MB. Blazing token speed with solid Tamil & English understanding.",
             licenseNote = "Apache 2.0 License.",
-            template = PromptTemplate.CHATML
+            template = PromptTemplate.QWEN3
         ),
         LocalModelSpec(
             id = "qwen-2.5-0.5b-instruct",
@@ -252,7 +256,7 @@ object ModelCatalog {
             badge = "NEW • BEST 8GB SMART",
             description = "Next-gen Qwen 3 1.7B with strong Tamil fluency, coding, and tool-style instructions in ~1.0 GB.",
             licenseNote = "Apache 2.0 License.",
-            template = PromptTemplate.CHATML
+            template = PromptTemplate.QWEN3
         ),
         LocalModelSpec(
             id = "deepseek-r1-distill-qwen-1.5b",
@@ -266,7 +270,7 @@ object ModelCatalog {
             badge = "REASONING & MATH",
             description = "Compact DeepSeek R1 distilled reasoning model (1.04 GB). Great for step-by-step math & logic offline.",
             licenseNote = "MIT License.",
-            template = PromptTemplate.CHATML
+            template = PromptTemplate.DEEPSEEK
         ),
         LocalModelSpec(
             id = "qwen-3-4b",
@@ -280,7 +284,7 @@ object ModelCatalog {
             badge = "FLAGSHIP OFFLINE",
             description = "Powerful Qwen 3 4B for highest offline Tamil quality. Best on 12 GB+ RAM; slower on 8 GB devices.",
             licenseNote = "Apache 2.0 License.",
-            template = PromptTemplate.CHATML
+            template = PromptTemplate.QWEN3
         ),
         LocalModelSpec(
             id = "dolphin-3.0-llama-3.2-3b",
@@ -350,7 +354,7 @@ object ModelCatalog {
             badge = "NEW • PHONE-FIRST 1.2B",
             description = "Liquid AI's edge-optimized 1.2B model (697 MB). Engineered specifically for ultra-fast on-device mobile chat.",
             licenseNote = "Liquid AI Open License (review terms).",
-            template = PromptTemplate.CHATML
+            template = PromptTemplate.CHATML_SOT
         ),
         LocalModelSpec(
             id = "qwen-2.5-coder-0.5b-instruct",
@@ -426,14 +430,15 @@ object ModelCatalog {
         val lower = fileName.lowercase()
         return when {
             "dolphin" in lower -> PromptTemplate.CHATML
-            "lfm" in lower -> PromptTemplate.CHATML
-            "deepseek" in lower -> PromptTemplate.CHATML
+            "lfm" in lower -> PromptTemplate.CHATML_SOT
+            "deepseek" in lower -> PromptTemplate.DEEPSEEK
             "gemma" in lower -> PromptTemplate.GEMMA
+            "qwen3" in lower || "qwen-3" in lower -> PromptTemplate.QWEN3
             "qwen" in lower || "smollm" in lower -> PromptTemplate.CHATML
             "llama-3" in lower || "llama3" in lower -> PromptTemplate.LLAMA3
             "phi" in lower -> PromptTemplate.PHI3
             "tinyllama" in lower -> PromptTemplate.TINYLLAMA
-            else -> PromptTemplate.CHATML
+            else -> PromptTemplate.DEFAULT_TEMPLATE
         }
     }
 }

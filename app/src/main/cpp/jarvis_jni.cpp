@@ -233,6 +233,8 @@ static bool is_special_stop_piece(const std::string & s) {
            s == "<|end_of_text|>" ||
            s == "<|end|>" ||
            s == "<|user|>" ||
+           s == "<｜end▁of▁sentence｜>" ||
+           s == "<｜User｜>" ||
            s == "</s>";
 }
 

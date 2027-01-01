@@ -136,6 +136,7 @@ class LlamaEngine : AiEngine {
         userMoodHint: String? = null,
         skillInstructions: String = "",
         webContext: String = "",
+        requestId: String = "req_local",
         onFirstToken: (() -> Unit)? = null,
         onToken: ((String) -> Unit)? = null
     ): Result<AiReply> = withContext(Dispatchers.IO) {
@@ -145,11 +146,15 @@ class LlamaEngine : AiEngine {
             )
         }
         synchronized(streamBuffer) { streamBuffer.reset() }
-        firstTokenCallback = onFirstToken
+        firstTokenCallback = {
+            JarvisDebugLog.i("[req=$requestId] FIRST_TOKEN_RECEIVED")
+            onFirstToken?.invoke()
+        }
         tokenCallback = onToken
         try {
-            val raw = generate(prompt, conversation, memoryFacts, userMoodHint, skillInstructions, webContext)
+            val raw = generate(prompt, conversation, memoryFacts, userMoodHint, skillInstructions, webContext, requestId)
             val cleanedTokens = PromptFormatter.cleanOutput(raw)
+            JarvisDebugLog.i("[req=$requestId] TOKEN_STREAM_COMPLETED rawBytes=${raw.toByteArray(Charsets.UTF_8).size} cleanChars=${cleanedTokens.length}")
             val emotion = EmotionContextAnalyzer.analyzeResponse(cleanedTokens)
             val display = EmotionContextAnalyzer.stripEmotionTag(cleanedTokens).trim()
             if (display.isEmpty()) {
@@ -159,7 +164,7 @@ class LlamaEngine : AiEngine {
             }
             Result.success(AiReply(displayText = display, emotion = emotion, rawText = cleanedTokens))
         } catch (e: Throwable) {
-            JarvisDebugLog.e("Local inference failed: ${e.message}")
+            JarvisDebugLog.e("[req=$requestId] Local inference failed: ${e.message}")
             Result.failure(e)
         } finally {
             firstTokenCallback = null
@@ -186,7 +191,8 @@ class LlamaEngine : AiEngine {
         memoryFacts: List<String> = emptyList(),
         userMoodHint: String? = null,
         skillInstructions: String = "",
-        webContext: String = ""
+        webContext: String = "",
+        requestId: String = "req_local"
     ): String {
         check(nativeLibLoaded) { "Native llama.cpp library is not built in this APK." }
         check(loaded) { MISSING_MODEL_MESSAGE }
@@ -204,8 +210,10 @@ class LlamaEngine : AiEngine {
             history = history,
             userText = userText
         )
+        JarvisDebugLog.i("[req=$requestId] PROMPT_FORMATTED template=$activeTemplate chars=${prompt.length} historyTurns=${history.size}")
 
         val tokenBudget = if (userText.trim().length <= 16) 96 else 192
+        JarvisDebugLog.i("[req=$requestId] NATIVE_INFERENCE_STARTED model=$activeModelName maxTokens=$tokenBudget")
         val rawBytes = nativeGenerateBytes(prompt.toByteArray(Charsets.UTF_8), tokenBudget)
             ?: throw IllegalStateException("ERROR: native generator returned null.")
         val result = String(rawBytes, Charsets.UTF_8)
